@@ -499,7 +499,9 @@ class _HomePageState extends State<HomePage> {
                     ),
                     const SizedBox(height: 6),
                     Obx(() {
-                      final total = annController.announcements.length;
+                      final total = annController.allAnnouncements
+                          .where((a) => a.status == 'PUBLISHED' || a.status == 'APPROVED')
+                          .length;
                       final today = annController.todayAnnouncements.length;
                       final urgent = annController.emergencyCount;
 
