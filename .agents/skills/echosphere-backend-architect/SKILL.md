@@ -13,7 +13,7 @@ Dedicated FastAPI cloud backend engineer, database architect, and queue lifecycl
 
 ## Cloud Architecture & Connections
 - **Render Web Service**: `https://echosphere-backend-9lv8.onrender.com` (Python FastAPI + Uvicorn).
-- **Canonical Database**: Supabase PostgreSQL (`aws-0-ap-south-1.pooler.supabase.com:6543/postgres`).
+- **Canonical Database**: Supabase PostgreSQL (`aws-0-ap-southeast-1.pooler.supabase.com:6543/postgres`).
 - **Connection Security**: Read connection string strictly from environment variable `DATABASE_URL`.
 - **Local SQLite Boundary**: `backend/echosphere.db` is strictly for offline local tests; never commit `.db` binaries to Git.
 

@@ -84,7 +84,7 @@ def get_architecture_resource() -> str:
 
 | Tier | Component | Location / Host | Core Responsibility |
 |---|---|---|---|
-| **Cloud DB** | Supabase PostgreSQL | `aws-0-ap-south-1.pooler.supabase.com:6543/postgres` | Permanent canonical source of truth for notices, users, queues |
+| **Cloud DB** | Supabase PostgreSQL | `aws-0-ap-southeast-1.pooler.supabase.com:6543/postgres` | Permanent canonical source of truth for notices, users, queues |
 | **API Backend** | FastAPI on Render | `https://echosphere-backend-9lv8.onrender.com` | Auth, audio pipeline, REST endpoints, WebSockets (<512MB RAM) |
 | **Web Client** | Flutter Web | Cloudflare Pages / GitHub Pages | Responsive zero-overflow UI, real-time feeds, RBAC |
 | **Speech Worker** | Hugging Face ZeroGPU | Gradio Space (`hf_kokoro_zerogpu`) | Kokoro-82M 24kHz neural synthesis on free NVIDIA A100 |

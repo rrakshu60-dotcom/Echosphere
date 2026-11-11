@@ -5,7 +5,7 @@ All components of EchoSphere are deployed, orchestrated, and permanently configu
 
 | Component | Platform / Host | Identifier / Resource | Responsibility & Configuration |
 |---|---|---|---|
-| **Database** | **Supabase PostgreSQL** | `aws-0-ap-south-1.pooler.supabase.com:6543/postgres` (Project `wvugkkwykdnyzcmaoxgj`, Mumbai) | Permanent canonical source of truth for all announcements, user credentials, approval queues, repeat schedules, notifications, audit logs. Secured with Row-Level Security (RLS). |
+| **Database** | **Supabase PostgreSQL** | `aws-0-ap-southeast-1.pooler.supabase.com:6543/postgres` (Project `echosphere-db-sg`, ref `mxxdjjkvlbisukkldbpi`, Singapore). The old Mumbai project `wvugkkwykdnyzcmaoxgj` is a stale copy, not used | Permanent canonical source of truth for all announcements, user credentials, approval queues, repeat schedules, notifications, audit logs. Secured with Row-Level Security (RLS). |
 | **Backend API** | **Render Web Service** | `https://echosphere-backend-9lv8.onrender.com` (Service `srv-dabdp2rtqb8s73fjp000`) | FastAPI + Uvicorn server handling auth, announcements, AI summarization, audio generation, and WebSockets. Connected via private cloud `DATABASE_URL` environment variable to Supabase. Memory guarded (<512MB RAM). |
 | **Speech Worker** | **Hugging Face ZeroGPU** | `hf_kokoro_zerogpu` (`rrakshu60/hf_kokoro_zerogpu`) | Dedicated remote Gradio worker executing Kokoro-82M neural TTS on free NVIDIA A100 GPU (port 7860). Offloads heavy neural synthesis from Render. |
 | **Hardware Node (Live)** | **ESP32 Microcontroller** | `Node-HW-ESP32` (Serial Port COM7, 115200 baud) | Physical corridor speaker node: ST7735 128x160 TFT LCD, MAX98357A I2S Class-D amplifier, sub-second 800ms heartbeat polling, multi-AP Wi-Fi failover (OnePlus 13 hotspot + Campus Wi-Fi). |
@@ -39,7 +39,7 @@ All components of EchoSphere are deployed, orchestrated, and permanently configu
 - **Zero Pollution of Production Data**: Never leave test records (e.g., "[TEST]", "Diagnostic Notice", dummy text, dummy audio files) persisting in Supabase or the live web/mobile app feeds. All tests must execute within a clean teardown lifecycle (`create` $\to$ `verify` $\to$ `clean up`).
 
 ### Rule 5: Database Integrity & Cloud-First Source of Truth
-- **Canonical Database**: The production database is hosted on **Supabase PostgreSQL** (`aws-0-ap-south-1.pooler.supabase.com:6543/postgres`).
+- **Canonical Database**: The production database is hosted on **Supabase PostgreSQL** (`aws-0-ap-southeast-1.pooler.supabase.com:6543/postgres`).
 - **Render Backend Connection**: Render's web service must ALWAYS connect to Supabase PostgreSQL via the private cloud `DATABASE_URL` environment variable. Never configure Render to use local/ephemeral SQLite.
 - **Local SQLite Boundary**: Any local SQLite database (`backend/echosphere.db`) is strictly for offline testing/development. No commands or scripts may create duplicate databases in the project root.
 - **Idempotent Schema Migrations**: Any schema updates (new columns, indexes) must be added as idempotent SQL migrations in `backend/app/main.py`:
