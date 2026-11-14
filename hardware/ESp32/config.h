@@ -133,7 +133,7 @@ static_assert(PIN_LED_ONBOARD < 32,
 // ----------------------------------------------------------------------------
 #define TFT_WIDTH 160  // Landscape width in pixels
 #define TFT_HEIGHT 128 // Landscape height in pixels
-#define TFT_ROTATION 1 // 1 or 3 for 160x128 landscape mode
+#define TFT_ROTATION 3 // 1 or 3 for 160x128 landscape mode (3: TFT turned round in the off-breadboard layout)
 
 #define DAILY_NOTICE_ROTATE_INTERVAL_MS                                        \
   5000 // Rotate through daily notices every 5 seconds when idle
