@@ -24,10 +24,6 @@
     #include <Adafruit_GFX.h>
   #endif
 
-  #if __has_include(<Adafruit_ST7735.h>)
-    #include <Adafruit_ST7735.h>
-  #endif
-
   #if __has_include(<driver/i2s_std.h>)
     #include <driver/i2s_std.h>
   #elif __has_include(<driver/i2s.h>)
@@ -76,12 +72,6 @@
   #endif
   #ifndef F
     #define F(str) (reinterpret_cast<const __FlashStringHelper *>(str))
-  #endif
-
-  #ifndef INITR_BLACKTAB
-    #define INITR_BLACKTAB 0
-    #define INITR_REDTAB   1
-    #define INITR_GREENTAB 2
   #endif
 
   // --- Arduino String Implementation for Desktop ---
@@ -257,9 +247,43 @@
   };
   static SPIClass SPI;
 
-  // --- Display Graphics Shim (Adafruit GFX / ST7735) ---
+  // --- I2C Bus Shim (Wire) ---
+  class TwoWire : public Stream {
+  public:
+    bool begin(int, int, uint32_t = 0) { return true; }
+    void setClock(uint32_t) {}
+    void beginTransmission(uint8_t) {}
+    size_t write(uint8_t) override { return 1; }
+    size_t write(const uint8_t*, size_t size) override { return size; }
+    uint8_t endTransmission(bool = true) { return 0; }
+  };
+  static TwoWire Wire;
+
+  // --- Display Graphics Shim (Adafruit GFX / GFXcanvas1) ---
   class Adafruit_GFX : public Print {
   public:
+    Adafruit_GFX(int16_t w = 0, int16_t h = 0) : _width(w), _height(h) {}
+    int16_t width() const { return _width; }
+    int16_t height() const { return _height; }
+    void setRotation(uint8_t) {}
+    uint8_t getRotation() const { return 0; }
+    void drawPixel(int16_t, int16_t, uint16_t) {}
+    void setFont(const void* = nullptr) {}
+    void getTextBounds(const char*, int16_t, int16_t, int16_t* x1, int16_t* y1, uint16_t* w, uint16_t* h) {
+      if (x1) *x1 = 0;
+      if (y1) *y1 = 0;
+      if (w) *w = 0;
+      if (h) *h = 0;
+    }
+    void getTextBounds(const String& s, int16_t x, int16_t y, int16_t* x1, int16_t* y1, uint16_t* w, uint16_t* h) {
+      getTextBounds(s.c_str(), x, y, x1, y1, w, h);
+    }
+    int16_t getCursorX() const { return 0; }
+    int16_t getCursorY() const { return 0; }
+    void drawBitmap(int16_t, int16_t, const uint8_t*, int16_t, int16_t, uint16_t) {}
+    void fillTriangle(int16_t, int16_t, int16_t, int16_t, int16_t, int16_t, uint16_t) {}
+    void drawTriangle(int16_t, int16_t, int16_t, int16_t, int16_t, int16_t, uint16_t) {}
+    void invertDisplay(bool) {}
     void setTextSize(uint8_t) {}
     void setTextWrap(bool) {}
     void setTextColor(uint16_t) {}
@@ -277,15 +301,26 @@
     void fillScreen(uint16_t) {}
     void startWrite() {}
     void endWrite() {}
+
+  protected:
+    int16_t _width;
+    int16_t _height;
   };
 
-  class Adafruit_ST7735 : public Adafruit_GFX {
+  // 1-bit off-screen canvas: the display code draws here, then pushes the buffer over I2C
+  class GFXcanvas1 : public Adafruit_GFX {
   public:
-    Adafruit_ST7735(int8_t, int8_t, int8_t) {}
-    void initR(uint8_t) {}
-    void setRotation(uint8_t) {}
-    void drawCircle(int16_t, int16_t, int16_t, uint16_t) {}
-    void fillCircle(int16_t, int16_t, int16_t, uint16_t) {}
+    GFXcanvas1(uint16_t w, uint16_t h)
+        : Adafruit_GFX((int16_t)w, (int16_t)h), _buffer(((size_t)w + 7) / 8 * h, 0) {}
+    uint8_t* getBuffer() { return _buffer.data(); }
+    void drawPixel(int16_t, int16_t, uint16_t) {}
+    bool getPixel(int16_t, int16_t) const { return false; }
+    void fillScreen(uint16_t) {}
+    void drawFastHLine(int16_t, int16_t, int16_t, uint16_t) {}
+    void drawFastVLine(int16_t, int16_t, int16_t, uint16_t) {}
+
+  private:
+    std::vector<uint8_t> _buffer;
   };
 
   // --- Core Utility Functions ---

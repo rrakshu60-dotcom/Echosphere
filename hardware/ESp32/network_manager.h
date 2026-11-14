@@ -503,7 +503,7 @@ public:
     return shouldTriggerBroadcast;
   }
 
-  // Switches the TFT and status LED to the notice right away, before audio streaming begins
+  // Switches the display and status LED to the notice right away, before audio streaming begins
   void showBroadcastCard(const BroadcastTarget& t) {
     int effectiveDuration = t.duration > 0 ? max(t.duration, 4) : 4;
     DisplayNotice notice;
@@ -780,7 +780,7 @@ public:
         }
 
         // 2b. If broadcast was triggered (by pending command or active notice),
-        // IMMEDIATELY switch TFT display and status LED to STATE_PLAYING_ANNOUNCEMENT!
+        // IMMEDIATELY switch display and status LED to STATE_PLAYING_ANNOUNCEMENT!
         // This guarantees the display leaves idle mode instantly upon push,
         // and renders the active notice before audio streaming begins.
         if (shouldTriggerBroadcast) {
@@ -883,7 +883,7 @@ public:
     notice.department = dept;
     notice.category = "Notice";
 
-    // 1. Immediately update TFT Display & LED status (always render the active notice card)
+    // 1. Immediately update Display & LED status (always render the active notice card)
     displayMgr.setActiveNotice(notice, effectiveDuration);
 
     // 2. High-Fidelity Speech Audio Stream over HTTPS via Native I2S

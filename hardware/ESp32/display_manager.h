@@ -3,23 +3,24 @@
 
 #include "config.h"
 #include "arduino_compat.h"
+#if defined(ARDUINO)
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#endif
 
 // ============================================================================
-// 1.8" Color TFT LCD (128x160 SPI ST7735) & Status LED Subsystem
-// Landscape Mode: 160 x 128 resolution
-// Safe Pin Mapping (< 32): SCLK=18, MOSI=23, CS=5, DC=4, RST=15
+// 1.3" OLED (128x64 I2C, SH1106) & Status LED Subsystem
+// One colour: everything is drawn into a 1-bit canvas, and only the 8-pixel
+// rows (pages) that changed are sent to the panel over I2C.
+// Safe Pin Mapping (< 32): SDA=23, SCL=18
 // ============================================================================
 
-// 16-Bit RGB565 Color Palette
-#define COLOR_BG          0x000F  // Deep Midnight Navy
-#define COLOR_PANEL       0x18F0  // Dark Slate
-#define COLOR_TEXT_WHITE  0xFFFF  // Pure White
-#define COLOR_TEXT_CYAN   0x07FF  // Neon Cyan
-#define COLOR_TEXT_GOLD   0xFFE0  // Golden Yellow
-#define COLOR_EMERGENCY   0xF800  // Vivid Crimson Red
-#define COLOR_URGENT      0xFD20  // Orange
-#define COLOR_NORMAL      0x07E0  // Emerald Green
-#define COLOR_HEADER_BLUE 0x015A  // Royal Blue
+#define OLED_PAGES (OLED_HEIGHT / 8)
+#define OLED_TEXT_COLS 21       // 6x8 font on 128 px
+#define OLED_LINE_PITCH 9
+#define OLED_HEADER_HEIGHT 10
+#define OLED_EQ_HEIGHT 8        // Equalizer lives in the bottom page only (one page per frame)
+#define OLED_EQ_FRAME_MS 120    // At most ~8 equalizer frames per second on the I2C bus
 
 #define MAX_DAILY_NOTICES 10
 
@@ -43,8 +44,11 @@ enum DisplayState {
 
 class DisplayManager {
 private:
-  Adafruit_ST7735 tft;
-  bool isTftReady = false;
+  GFXcanvas1 canvas;
+  uint8_t sentPages[OLED_PAGES][OLED_WIDTH];  // What the panel currently shows
+  bool isDisplayReady = false;
+  uint8_t oledAddress = OLED_I2C_ADDR;
+  uint8_t flushFailures = 0;
   DisplayState currentState = STATE_BOOTING;
 
   // Active playing notice data
@@ -63,7 +67,6 @@ private:
   // Audio equalizer animation tracking
   int animFrame = 0;
   unsigned long lastAnimTime = 0;
-  int prevBarHeights[16] = {0};
 
   // Heartbeat LED flash tracking (GPIO 22)
   unsigned long heartbeatLedOffTime = 0;
@@ -126,7 +129,7 @@ public:
     return clean.length() > 0 ? clean : raw;
   }
 
-  DisplayManager() : tft(PIN_TFT_CS, PIN_TFT_DC, PIN_TFT_RST) {}
+  DisplayManager() : canvas(OLED_WIDTH, OLED_HEIGHT) {}
 
   void begin() {
     // 1. Initialize safe status LED pins (< 32)
@@ -134,34 +137,27 @@ public:
     pinMode(PIN_LED_ONLINE, OUTPUT);
     pinMode(PIN_LED_ONBOARD, OUTPUT);
 
-    #if PIN_TFT_BL >= 0
-      pinMode(PIN_TFT_BL, OUTPUT);
-      digitalWrite(PIN_TFT_BL, HIGH); // Power backlight if connected to GPIO
-    #endif
+    // 2. Initialize I2C & the OLED panel (the firmware runs the same with no panel attached)
+    Wire.begin(PIN_OLED_SDA, PIN_OLED_SCL, OLED_I2C_HZ);
+    isDisplayReady = probeOled(OLED_I2C_ADDR) || probeOled(OLED_I2C_ADDR == 0x3C ? 0x3D : 0x3C);
+    if (isDisplayReady) {
+      initPanel();
+      Serial.print(F("🖥️ [OLED DISPLAY] 1.3\" OLED (128x64 I2C) ready at 0x"));
+      Serial.println(oledAddress, HEX);
+    } else {
+      Serial.print(F("⚠️ [OLED DISPLAY] No OLED answered on I2C (SDA "));
+      Serial.print(PIN_OLED_SDA);
+      Serial.print(F(", SCL "));
+      Serial.print(PIN_OLED_SCL);
+      Serial.println(F("); running without a display"));
+    }
 
-    // 2. Initialize SPI & 1.8" TFT Display (ST7735)
-    SPI.begin(PIN_TFT_SCLK, -1, PIN_TFT_MOSI, PIN_TFT_CS);
-    tft.initR(INITR_BLACKTAB); // Standard initialization for 1.8" ST7735 128x160
-    tft.setRotation(TFT_ROTATION); // Rotate to 160x128 landscape
-    tft.setTextWrap(false);
-    tft.fillScreen(COLOR_BG);
-
-    isTftReady = true;
-    Serial.println(F("🖥️ [TFT DISPLAY] 1.8\" Color TFT LCD (160x128 ST7735 SPI) initialized in landscape!"));
-
-    // Splash Header
-    tft.fillRect(0, 0, 160, 20, COLOR_HEADER_BLUE);
-    tft.setTextColor(COLOR_TEXT_WHITE, COLOR_HEADER_BLUE);
-    tft.setTextSize(1);
-    tft.setCursor(18, 6);
-    tft.print(F("ECHOSPHERE"));
-
-    tft.setTextColor(COLOR_TEXT_CYAN, COLOR_BG);
-    tft.setCursor(15, 48);
-    tft.print(F("System Initializing..."));
-    tft.setTextColor(COLOR_TEXT_WHITE, COLOR_BG);
-    tft.setCursor(15, 66);
-    tft.print(F("Audio: MAX98357A I2S 3W"));
+    // Splash
+    canvas.fillScreen(0);
+    drawHeader("ECHOSPHERE");
+    printCentered("Smart Speaker", 24);
+    printCentered("Starting up...", 40);
+    flush(true);
   }
 
   void setState(DisplayState state) {
@@ -186,51 +182,30 @@ public:
   void setConnectingWiFi(const String& ssid) {
     if (currentState == STATE_CONNECTING_WIFI && isScreenRendered) return;
     currentState = STATE_CONNECTING_WIFI;
-    if (!isTftReady) return;
 
-    tft.fillScreen(COLOR_BG);
-    tft.fillRect(0, 0, 160, 20, COLOR_HEADER_BLUE);
-    tft.setTextColor(COLOR_TEXT_WHITE, COLOR_HEADER_BLUE);
-    tft.setTextSize(1);
-    tft.setCursor(24, 6);
-    tft.print(F("CONNECTING WI-FI"));
-
-    tft.setTextColor(COLOR_TEXT_GOLD, COLOR_BG);
-    tft.setCursor(10, 38);
-    tft.print(F("SSID: "));
-    tft.setTextColor(COLOR_TEXT_WHITE, COLOR_BG);
-    tft.println(ssid);
-
-    tft.setTextColor(COLOR_TEXT_CYAN, COLOR_BG);
-    tft.setCursor(10, 58);
-    tft.println(F("Authenticating..."));
+    canvas.fillScreen(0);
+    drawHeader("CONNECTING WI-FI");
+    canvas.setCursor(0, 14);
+    canvas.print(F("Network:"));
+    drawWrappedText(ssid, 0, 25, OLED_TEXT_COLS, 2, 0, true);
+    canvas.setCursor(0, 52);
+    canvas.print(F("Please wait..."));
+    flush();
     isScreenRendered = true;
   }
 
   void setConnectedWiFi(const String& ip) {
     if (currentState == STATE_REGISTERING && isScreenRendered) return;
     currentState = STATE_REGISTERING;
-    if (!isTftReady) return;
 
-    tft.fillScreen(COLOR_BG);
-    tft.fillRect(0, 0, 160, 20, COLOR_HEADER_BLUE);
-    tft.setTextColor(COLOR_TEXT_WHITE, COLOR_HEADER_BLUE);
-    tft.setTextSize(1);
-    tft.setCursor(24, 6);
-    tft.print(F("WI-FI CONNECTED"));
-
-    tft.setTextColor(COLOR_NORMAL, COLOR_BG);
-    tft.setCursor(10, 36);
-    tft.print(F("Status: ONLINE"));
-
-    tft.setTextColor(COLOR_TEXT_WHITE, COLOR_BG);
-    tft.setCursor(10, 52);
-    tft.print(F("IP: "));
-    tft.print(ip);
-
-    tft.setTextColor(COLOR_TEXT_GOLD, COLOR_BG);
-    tft.setCursor(10, 72);
-    tft.print(F("Registering with App..."));
+    canvas.fillScreen(0);
+    drawHeader("WI-FI CONNECTED");
+    canvas.setCursor(0, 16);
+    canvas.print(F("IP: "));
+    canvas.print(ip);
+    canvas.setCursor(0, 34);
+    canvas.print(F("Registering with App"));
+    flush();
     isScreenRendered = true;
   }
 
@@ -246,11 +221,6 @@ public:
     currentBroadcastPage = 0;
     lastBroadcastPageTime = millis();
 
-    // Reset equalizer history
-    for (int i = 0; i < 16; i++) {
-      prevBarHeights[i] = 0;
-    }
-
     // Broadcasting LED on
     digitalWrite(PIN_LED_BROADCAST, HIGH);
     digitalWrite(PIN_LED_ONBOARD, HIGH);
@@ -264,19 +234,13 @@ public:
     currentBroadcastPage = 0;
     currentState = STATE_IDLE_DAILY_NOTICES;
     isScreenRendered = false;
-    resetEqualizerGraphic();
 
     // Turn off Broadcasting LED
     digitalWrite(PIN_LED_BROADCAST, LOW);
     digitalWrite(PIN_LED_ONBOARD, LOW);
 
-    // CRITICAL: Clean wipe screen to erase broadcasting headers, badges, and card
-    if (isTftReady) {
-      tft.fillScreen(COLOR_BG);
-    }
-
     Serial.println(F("\n══════════════════════════════════════════════════════════════════════"));
-    Serial.println(F("⏹️  [BROADCAST COMPLETE] 1.8\" TFT Returning to Daily Campus Notice Screen"));
+    Serial.println(F("⏹️  [BROADCAST COMPLETE] Display Returning to Daily Campus Notice Screen"));
     Serial.println(F("══════════════════════════════════════════════════════════════════════\n"));
 
     refreshScreen();
@@ -320,14 +284,8 @@ public:
   // matching audio stream speech progression!
   // --------------------------------------------------------------------------
   void updateSubtitleProgress(float progressRatio) {
-    if (!isNoticeActive || !isTftReady) return;
-    String msg = activeNotice.summary.length() > 0 ? activeNotice.summary : activeNotice.title;
-    msg = sanitizeTitleText(msg);
-    String cleanTitle = sanitizeTitleText(activeNotice.title);
-    int titleLines = countWrappedLines(cleanTitle, 24);
-    int linesPerPage = (titleLines > 1) ? 4 : 5;
-    int totalLines = countWrappedLines(msg, 24);
-    int totalPages = (totalLines + linesPerPage - 1) / linesPerPage;
+    if (!isNoticeActive) return;
+    int totalPages = playingTotalPages();
     if (totalPages <= 1) return;
 
     if (progressRatio < 0.0f) progressRatio = 0.0f;
@@ -354,17 +312,11 @@ public:
   // Auto-Paging Carousel for Live Broadcast (Used during post-speech dwell)
   // --------------------------------------------------------------------------
   void tickBroadcastCarousel(unsigned long now = 0) {
-    if (!isNoticeActive || !isTftReady) return;
+    if (!isNoticeActive) return;
     if (now == 0) now = millis();
     if (now - lastBroadcastPageTime >= 3500) {
       lastBroadcastPageTime = now;
-      String msg = activeNotice.summary.length() > 0 ? activeNotice.summary : activeNotice.title;
-      msg = sanitizeTitleText(msg);
-      String cleanTitle = sanitizeTitleText(activeNotice.title);
-      int titleLines = countWrappedLines(cleanTitle, 24);
-      int linesPerPage = (titleLines > 1) ? 4 : 5;
-      int totalLines = countWrappedLines(msg, 24);
-      int totalPages = (totalLines + linesPerPage - 1) / linesPerPage;
+      int totalPages = playingTotalPages();
       if (totalPages > 1) {
         currentBroadcastPage = (currentBroadcastPage + 1) % totalPages;
         renderPlayingContentCard();
@@ -420,15 +372,14 @@ public:
   }
 
   // --------------------------------------------------------------------------
-  // Helper: Draw word-wrapped text with crisp glyphs and ZERO screen flutter
-  // Supports lineOffset to smoothly paginate through long circular/notice text!
-  // Uses tft.setTextColor(color, bgColor) to draw glyph and clear background
-  // in a single operation without calling fillRect!
+  // Helper: Draw word-wrapped text into the canvas (the caller clears the area).
+  // lineOffset pages through long text; when the text runs past maxLines and
+  // ellipsis is set, the last line ends in ".." so a cut is never silent.
   // --------------------------------------------------------------------------
-  void drawWrappedText(const String& str, int startX, int startY, int maxCharsPerLine, int maxLines, uint16_t color, uint16_t bgColor, int lineOffset = 0, int linePitch = 10) {
-    tft.setTextColor(color, bgColor);
-    tft.setTextSize(1);
-    tft.setTextWrap(false);
+  void drawWrappedText(const String& str, int startX, int startY, int maxCharsPerLine, int maxLines, int lineOffset = 0, bool ellipsis = false) {
+    canvas.setTextColor(1);
+    canvas.setTextSize(1);
+    canvas.setTextWrap(false);
 
     const char* text = str.c_str();
     int len = 0;
@@ -437,6 +388,7 @@ public:
     int totalLineIdx = 0;
     int visibleLine = 0;
     int currentPos = 0;
+    int lastLineChars = 0;
 
     while (currentPos < len && visibleLine < maxLines) {
       // Skip leading spaces or newlines before starting a line
@@ -477,18 +429,13 @@ public:
 
       // If this line is within the current requested page, render it!
       if (totalLineIdx >= lineOffset) {
-        int printedChars = 0;
-        tft.setCursor(startX, startY + (visibleLine * linePitch));
+        lastLineChars = 0;
+        canvas.setCursor(startX, startY + (visibleLine * OLED_LINE_PITCH));
         for (int i = currentPos; i < endPos; i++) {
           if (text[i] != '\r' && text[i] != '\n') {
-            tft.print(text[i]);
-            printedChars++;
+            canvas.print(text[i]);
+            lastLineChars++;
           }
-        }
-
-        // Pad remaining space on line with blanks to cleanly overwrite old content
-        for (int s = printedChars; s < maxCharsPerLine; s++) {
-          tft.print(' ');
         }
         visibleLine++;
       }
@@ -501,13 +448,13 @@ public:
       }
     }
 
-    // Clear any unused remaining lines
-    while (visibleLine < maxLines) {
-      tft.setCursor(startX, startY + (visibleLine * linePitch));
-      for (int s = 0; s < maxCharsPerLine; s++) {
-        tft.print(' ');
-      }
-      visibleLine++;
+    if (ellipsis && currentPos < len && visibleLine > 0) {
+      int keep = lastLineChars > maxCharsPerLine - 2 ? maxCharsPerLine - 2 : lastLineChars;
+      int x = startX + keep * 6;
+      int y = startY + (visibleLine - 1) * OLED_LINE_PITCH;
+      canvas.fillRect(x, y, OLED_WIDTH - x, 8, 0);
+      canvas.setCursor(x, y);
+      canvas.print(F(".."));
     }
   }
 
@@ -515,38 +462,13 @@ public:
   // Standby Screen (Drawn once when 0 notices exist today)
   // --------------------------------------------------------------------------
   void renderStandbyScreen() {
-    if (!isTftReady) return;
-
-    // 1. Top Header Banner with Online Status Indicator
-    tft.fillRect(0, 0, 160, 18, COLOR_HEADER_BLUE);
-    tft.setTextColor(COLOR_TEXT_WHITE, COLOR_HEADER_BLUE);
-    tft.setTextSize(1);
-    tft.setCursor(14, 5);
-    tft.print(F("ECHOSPHERE SMART PA"));
-    drawStatusDot(148, 8, 3, COLOR_NORMAL);
-
-    // 2. Standby Content Area (Expanded to fill entire screen)
-    tft.fillRect(0, 18, 160, 110, COLOR_BG);
-    tft.drawRoundRect(10, 24, 140, 96, 4, COLOR_PANEL);
-
-    tft.setTextColor(COLOR_TEXT_GOLD, COLOR_BG);
-    tft.setCursor(24, 42);
-    tft.print(F("No Active Notices"));
-
-    tft.setTextColor(COLOR_TEXT_CYAN, COLOR_BG);
-    tft.setCursor(22, 62);
-    tft.print(F("System on Standby"));
-
-    tft.setTextColor(COLOR_TEXT_WHITE, COLOR_BG);
-    tft.setCursor(18, 82);
-    tft.print(F("Ready for Broadcast"));
-
-    // Online Status Indicator inside the Standby Card
-    drawStatusDot(50, 103, 3, COLOR_NORMAL);
-    tft.setTextColor(COLOR_NORMAL, COLOR_BG);
-    tft.setCursor(58, 100);
-    tft.print(F("ONLINE"));
-
+    canvas.fillScreen(0);
+    drawHeader("ECHOSPHERE", "ON");
+    canvas.drawRoundRect(0, 13, OLED_WIDTH, 51, 4, 1);
+    printCentered("No Active Notices", 20);
+    printCentered("Ready for Broadcast", 34);
+    printCentered("ONLINE", 49);
+    flush();
     isScreenRendered = true;
   }
 
@@ -580,15 +502,8 @@ public:
       clearActiveNotice();
     }
 
-    // 3. Smooth Audio Equalizer Animation (During Playing State Only)
-    // Differential drawing: updates ONLY the 16 small bars, zero text flutter!
-    if (isNoticeActive && (now - lastAnimTime >= 80)) {
-      lastAnimTime = now;
-      animFrame = (animFrame + 1) % 16;
-      if (isTftReady) {
-        renderEqualizerGraphic();
-      }
-    }
+    // 3. Audio Equalizer Animation (During Playing State Only; throttled inside)
+    renderEqualizerGraphic();
 
     // 3b. Synchronized Auto-Paging Carousel for Live Broadcast (Every 3.5s while active)
     tickBroadcastCarousel(now);
@@ -605,11 +520,7 @@ public:
       } else if (dailyNoticesCount > 0) {
         if (now - lastDailyRotateTime >= 4000) {
           lastDailyRotateTime = now;
-          const DisplayNotice& curNotice = dailyNotices[currentDailyNoticeIndex];
-          String summaryText = curNotice.summary.length() > 0 ? curNotice.summary : curNotice.title;
-          int summaryLines = countWrappedLines(summaryText, 25);
-          int totalPages = (summaryLines + 5) / 6;
-          if (totalPages < 1) totalPages = 1;
+          int totalPages = dailyTotalPages(dailyNotices[currentDailyNoticeIndex]);
 
           if (currentDailyNoticePage + 1 < totalPages) {
             // Next page of current notice
@@ -633,8 +544,6 @@ public:
   }
 
   void refreshScreen() {
-    if (!isTftReady) return;
-
     if (currentState == STATE_PLAYING_ANNOUNCEMENT && isNoticeActive) {
       renderPlayingScreen();
     } else if (currentState == STATE_IDLE_DAILY_NOTICES) {
@@ -647,163 +556,200 @@ public:
   }
 
   // --------------------------------------------------------------------------
-  // Differential Equalizer Graphic (Flicker-Free Bar-by-Bar Animation)
-  // Only updates the vertical difference of each 5px column, zero text flicker!
+  // Equalizer Graphic: 16 bars in the bottom 8 pixel rows, so each frame sends
+  // one page (~130 bytes) over I2C. Also called from the audio stream's progress
+  // callback, so it throttles itself.
   // --------------------------------------------------------------------------
   void renderEqualizerGraphic() {
-    if (!isTftReady) return;
+    if (!isNoticeActive) return;
+    unsigned long now = millis();
+    if (now - lastAnimTime < OLED_EQ_FRAME_MS) return;
+    lastAnimTime = now;
+    animFrame = (animFrame + 1) % 16;
 
-    int eqBottom = 110;
-    int eqMaxHeight = 16;
-    int waveHeights[16] = {3, 8, 14, 16, 11, 5, 13, 15, 9, 12, 6, 14, 10, 4, 16, 7};
-
+    static const uint8_t waveHeights[16] = {2, 4, 7, 8, 6, 3, 7, 8, 5, 6, 3, 7, 5, 2, 8, 4};
+    canvas.fillRect(0, OLED_HEIGHT - OLED_EQ_HEIGHT, OLED_WIDTH, OLED_EQ_HEIGHT, 0);
     for (int i = 0; i < 16; i++) {
-      int newH = waveHeights[(i + animFrame) % 16];
-      int oldH = prevBarHeights[i];
-      int barX = 8 + (i * 9);
-      int barW = 5;
-
-      if (newH != oldH) {
-        uint16_t barColor = newH > 13 ? COLOR_EMERGENCY : (newH > 8 ? COLOR_URGENT : COLOR_NORMAL);
-
-        if (newH > oldH) {
-          // Grow bar upward
-          tft.fillRect(barX, eqBottom - newH, barW, newH - oldH, barColor);
-        } else {
-          // Shrink bar downward (erase top part with background)
-          tft.fillRect(barX, eqBottom - oldH, barW, oldH - newH, COLOR_BG);
-        }
-        prevBarHeights[i] = newH;
-      }
+      int h = waveHeights[(i + animFrame) % 16];
+      canvas.fillRect(1 + (i * 8), OLED_HEIGHT - h, 5, h, 1);
     }
+    flush();
   }
 
   void resetEqualizerGraphic() {
-    if (!isTftReady) return;
-    int eqBottom = 110;
-    for (int i = 0; i < 16; i++) {
-      int oldH = prevBarHeights[i];
-      int barX = 8 + (i * 9);
-      int barW = 5;
-      if (oldH > 0) {
-        tft.fillRect(barX, eqBottom - oldH, barW, oldH, COLOR_BG);
-        prevBarHeights[i] = 0;
-      }
-    }
+    canvas.fillRect(0, OLED_HEIGHT - OLED_EQ_HEIGHT, OLED_WIDTH, OLED_EQ_HEIGHT, 0);
+    flush();
   }
 
 private:
-  void drawStatusDot(int16_t cx, int16_t cy, int16_t r, uint16_t color) {
-    tft.fillRoundRect(cx - r, cy - r, (r * 2) + 1, (r * 2) + 1, r, color);
+  // --------------------------------------------------------------------------
+  // OLED panel driver (SH1106 page addressing; also valid on an SSD1306)
+  // --------------------------------------------------------------------------
+  bool probeOled(uint8_t address) {
+    Wire.beginTransmission(address);
+    if (Wire.endTransmission() != 0) return false;
+    oledAddress = address;
+    return true;
   }
 
-  uint16_t getPriorityColor(const String& priority) {
-    if (priority.equalsIgnoreCase("EMERGENCY")) return COLOR_EMERGENCY;
-    if (priority.equalsIgnoreCase("HIGH") || priority.equalsIgnoreCase("URGENT")) return COLOR_URGENT;
-    return COLOR_NORMAL;
+  bool sendCommands(const uint8_t* commands, size_t count) {
+    Wire.beginTransmission(oledAddress);
+    Wire.write((uint8_t)0x00);  // Control byte: command stream
+    Wire.write(commands, count);
+    return Wire.endTransmission() == 0;
+  }
+
+  void initPanel() {
+    static const uint8_t initSequence[] = {
+      0xAE,              // Display off
+      0xD5, 0x80,        // Clock divide
+      0xA8, 0x3F,        // Multiplex: 64 rows
+      0xD3, 0x00,        // Display offset 0
+      0x40,              // Start line 0
+      0x8D, 0x14,        // Charge pump on (SSD1306)
+      0xAD, 0x8B,        // DC-DC on (SH1106)
+      (uint8_t)(OLED_ROTATION == 2 ? 0xA0 : 0xA1),  // Segment remap
+      (uint8_t)(OLED_ROTATION == 2 ? 0xC0 : 0xC8),  // COM scan direction
+      0xDA, 0x12,        // COM pins
+      0x81, 0xCF,        // Contrast
+      0xD9, 0xF1,        // Pre-charge
+      0xDB, 0x40,        // VCOMH
+      0xA4,              // Show RAM content
+      0xA6,              // Normal (not inverted)
+      0xAF               // Display on
+    };
+    sendCommands(initSequence, sizeof(initSequence));
+  }
+
+  // Sends the canvas to the panel: only pages that differ from what it already shows.
+  void flush(bool everything = false) {
+    if (!isDisplayReady) return;
+    const uint8_t* buffer = canvas.getBuffer();
+    const int rowBytes = (OLED_WIDTH + 7) / 8;
+    bool ok = true;
+
+    for (int page = 0; page < OLED_PAGES && ok; page++) {
+      // The canvas stores rows; the panel wants one byte per column (bit 0 = top row of the page)
+      uint8_t pageBytes[OLED_WIDTH];
+      bool changed = everything;
+      for (int x = 0; x < OLED_WIDTH; x++) {
+        uint8_t mask = 0x80 >> (x & 7);
+        uint8_t column = 0;
+        for (int row = 0; row < 8; row++) {
+          if (buffer[(page * 8 + row) * rowBytes + (x >> 3)] & mask) column |= (1 << row);
+        }
+        pageBytes[x] = column;
+        if (column != sentPages[page][x]) changed = true;
+      }
+      if (!changed) continue;
+
+      const uint8_t address[] = {
+        (uint8_t)(0xB0 | page),
+        (uint8_t)(OLED_COLUMN_OFFSET & 0x0F),
+        (uint8_t)(0x10 | (OLED_COLUMN_OFFSET >> 4))
+      };
+      ok = sendCommands(address, sizeof(address));
+      for (int x = 0; x < OLED_WIDTH && ok; x += 64) {
+        Wire.beginTransmission(oledAddress);
+        Wire.write((uint8_t)0x40);  // Control byte: pixel data
+        Wire.write(pageBytes + x, 64);
+        ok = Wire.endTransmission() == 0;
+      }
+      if (ok) memcpy(sentPages[page], pageBytes, OLED_WIDTH);
+    }
+
+    // A panel that stops answering must never slow the speaker down
+    flushFailures = ok ? 0 : flushFailures + 1;
+    if (flushFailures >= 3) {
+      isDisplayReady = false;
+      Serial.println(F("⚠️ [OLED DISPLAY] OLED stopped answering on I2C; display turned off"));
+    }
+  }
+
+  // Inverted title bar: black text on a lit strip, optional right-aligned tag
+  void drawHeader(const char* title, const char* tag = nullptr) {
+    canvas.fillRect(0, 0, OLED_WIDTH, OLED_HEADER_HEIGHT, 1);
+    canvas.setTextSize(1);
+    canvas.setTextWrap(false);
+    canvas.setTextColor(0);
+    canvas.setCursor(2, 1);
+    canvas.print(title);
+    if (tag) {
+      canvas.setCursor(OLED_WIDTH - 2 - (int)strlen(tag) * 6, 1);
+      canvas.print(tag);
+    }
+    canvas.setTextColor(1);
+  }
+
+  void printCentered(const char* text, int y) {
+    canvas.setTextSize(1);
+    canvas.setTextColor(1);
+    canvas.setCursor((OLED_WIDTH - (int)strlen(text) * 6) / 2, y);
+    canvas.print(text);
+  }
+
+  // Live broadcast paging: 3 lines of 21 characters under the title
+  static const int PLAYING_LINES_PER_PAGE = 3;
+
+  const String& playingMessage() const {
+    return activeNotice.summary.length() > 0 ? activeNotice.summary : activeNotice.title;
+  }
+
+  int playingTotalPages() const {
+    int totalLines = countWrappedLines(playingMessage(), OLED_TEXT_COLS);
+    int totalPages = (totalLines + PLAYING_LINES_PER_PAGE - 1) / PLAYING_LINES_PER_PAGE;
+    return totalPages < 1 ? 1 : totalPages;
+  }
+
+  // Daily notice paging: a two-line title leaves 2 summary lines per page, a one-line title 3
+  int dailyTitleLines(const DisplayNotice& notice) const {
+    return countWrappedLines(notice.title, OLED_TEXT_COLS) > 1 ? 2 : 1;
+  }
+
+  int dailyTotalPages(const DisplayNotice& notice) const {
+    int linesPerPage = 4 - dailyTitleLines(notice);
+    const String& summaryText = notice.summary.length() > 0 ? notice.summary : notice.title;
+    int totalPages = (countWrappedLines(summaryText, OLED_TEXT_COLS) + linesPerPage - 1) / linesPerPage;
+    return totalPages < 1 ? 1 : totalPages;
   }
 
   // --------------------------------------------------------------------------
   // Playing Notice Screen (Broadcast Mode)
   // --------------------------------------------------------------------------
   void renderPlayingScreen() {
-    bool isEmergency = activeNotice.priority.equalsIgnoreCase("EMERGENCY");
-    uint16_t headerColor = isEmergency ? COLOR_EMERGENCY : COLOR_HEADER_BLUE;
-
-    // 1. Top Header Banner (Y: 0 to 16)
-    tft.fillRect(0, 0, 160, 16, headerColor);
-    tft.setTextColor(COLOR_TEXT_WHITE, headerColor);
-    tft.setTextSize(1);
-    tft.setCursor(isEmergency ? 12 : 20, 4);
-    tft.print(isEmergency ? F("! EMERGENCY BROADCAST !") : F("> NOW BROADCASTING"));
-
-    // 2. Clear content body cleanly down to footer (Y: 16 to 112)
-    tft.fillRect(0, 16, 160, 96, COLOR_BG);
-
-    // 3. Department & Priority Badges (Y: 17 to 26)
-    uint16_t pColor = getPriorityColor(activeNotice.priority);
-    tft.fillRoundRect(8, 17, 44, 10, 2, pColor);
-    tft.setTextColor(COLOR_BG, pColor);
-    tft.setTextSize(1);
-    tft.setCursor(11, 18);
-    tft.print(activeNotice.priority);
-
-    tft.setTextColor(COLOR_TEXT_GOLD, COLOR_BG);
-    tft.setCursor(56, 18);
-    String deptStr = activeNotice.department;
-    if (deptStr.length() > 16) deptStr = deptStr.substring(0, 16);
-    tft.print(deptStr);
-
-    tft.drawFastHLine(8, 28, 144, COLOR_PANEL);
-
-    // 4. Compact Clean Sanitized Notice Title (1 or 2 lines depending on length)
-    String cleanTitle = sanitizeTitleText(activeNotice.title);
-    int titleLines = countWrappedLines(cleanTitle, 24);
-    if (titleLines > 1) {
-      drawWrappedText(cleanTitle, 8, 30, 24, 2, COLOR_TEXT_WHITE, COLOR_BG, 0, 9);
-      tft.drawFastHLine(8, 48, 144, COLOR_PANEL);
-    } else {
-      drawWrappedText(cleanTitle, 8, 30, 24, 1, COLOR_TEXT_WHITE, COLOR_BG, 0, 9);
-      tft.drawFastHLine(8, 39, 144, COLOR_PANEL);
-    }
-
-    // 5. Divider above equalizer
-    tft.drawFastHLine(8, 88, 144, COLOR_PANEL);
-
-    // 6. Base line for Equalizer (Y: 111)
-    tft.drawFastHLine(8, 111, 144, COLOR_PANEL);
-
-    // 7. Render Notice Content Page (4 or 5 lines) & Footer
     currentBroadcastPage = 0;
+    lastAnimTime = 0;
     renderPlayingContentCard();
-
     isScreenRendered = true;
-
-    // 8. Immediately render initial equalizer frame
     renderEqualizerGraphic();
   }
 
   // --------------------------------------------------------------------------
   // Broadcast Notice Content Card (Auto-paged every 3.5s during live speech)
+  // Header (state + page), one title line, 3 lines of the spoken text.
+  // The bottom 8 rows belong to the equalizer and are left alone.
   // --------------------------------------------------------------------------
   void renderPlayingContentCard() {
     bool isEmergency = activeNotice.priority.equalsIgnoreCase("EMERGENCY");
-    String msg = activeNotice.summary.length() > 0 ? activeNotice.summary : activeNotice.title;
-    msg = sanitizeTitleText(msg);
-
-    String cleanTitle = sanitizeTitleText(activeNotice.title);
-    int titleLines = countWrappedLines(cleanTitle, 24);
-    int linesPerPage = (titleLines > 1) ? 4 : 5;
-    int startY = (titleLines > 1) ? 50 : 41;
-
-    int totalLines = countWrappedLines(msg, 24);
-    int totalPages = (totalLines + linesPerPage - 1) / linesPerPage;
-    if (totalPages < 1) totalPages = 1;
+    int totalPages = playingTotalPages();
     if (currentBroadcastPage >= totalPages) currentBroadcastPage = 0;
 
-    // Word-wrapped text with linePitch 9, zero flicker, auto-padded with blanks
-    drawWrappedText(msg, 8, startY, 24, linesPerPage, COLOR_TEXT_CYAN, COLOR_BG, currentBroadcastPage * linesPerPage, 9);
-
-    // Footer Status Bar with Live Page Indicator (Y: 113 to 127)
-    uint16_t footerColor = isEmergency ? COLOR_EMERGENCY : COLOR_PANEL;
-    tft.fillRect(0, 113, 160, 15, footerColor);
-    tft.setTextColor(COLOR_TEXT_WHITE, footerColor);
-    tft.setTextSize(1);
-    tft.setCursor(8, 116);
-
+    canvas.fillRect(0, 0, OLED_WIDTH, OLED_HEIGHT - OLED_EQ_HEIGHT, 0);
+    char pageTag[8] = "";
     if (totalPages > 1) {
-      tft.print(isEmergency ? F("! STREAM [P ") : F(">> LIVE AUDIO [P "));
-      tft.print(currentBroadcastPage + 1);
-      tft.print(F("/"));
-      tft.print(totalPages);
-      tft.print(F("]"));
-    } else {
-      tft.print(isEmergency ? F("! EMERGENCY AUDIO STREAM !") : F(">> LIVE AUDIO BROADCAST"));
+      snprintf(pageTag, sizeof(pageTag), "%d/%d", currentBroadcastPage + 1, totalPages);
     }
+    drawHeader(isEmergency ? "! EMERGENCY !" : "NOW PLAYING", totalPages > 1 ? pageTag : nullptr);
+
+    drawWrappedText(activeNotice.title, 0, 12, OLED_TEXT_COLS, 1, 0, true);
+    canvas.drawFastHLine(0, 21, OLED_WIDTH, 1);
+    drawWrappedText(playingMessage(), 0, 24, OLED_TEXT_COLS, PLAYING_LINES_PER_PAGE,
+                    currentBroadcastPage * PLAYING_LINES_PER_PAGE);
+    flush();
   }
 
   // --------------------------------------------------------------------------
-  // Daily Notice Screen (Full static layout, refreshed cleanly)
+  // Daily Notice Screen (always starts at Notice 1, Page 1)
   // --------------------------------------------------------------------------
   void renderDailyNoticesScreen() {
     if (dailyNoticesCount == 0) {
@@ -811,110 +757,61 @@ private:
       return;
     }
 
-    // Always reset to Notice 1, Page 1 upon entering the daily notice screen
     currentDailyNoticeIndex = 0;
     currentDailyNoticePage = 0;
     lastDailyRotateTime = millis();
-
-    // 1. Top Header Banner with sleek Online Indicator
-    tft.fillRect(0, 0, 160, 18, COLOR_HEADER_BLUE);
-    tft.setTextColor(COLOR_TEXT_GOLD, COLOR_HEADER_BLUE);
-    tft.setTextSize(1);
-    tft.setCursor(6, 5);
-    tft.print(F("* NOTICE [1/"));
-    tft.print(dailyNoticesCount);
-    tft.print(F("]"));
-
-    // Small Online Indicator: Green Dot + 'ON' in top-right of header
-    tft.setTextColor(COLOR_NORMAL, COLOR_HEADER_BLUE);
-    tft.setCursor(128, 5);
-    tft.print(F("ON"));
-    drawStatusDot(148, 8, 3, COLOR_NORMAL);
-
-    // 2. Clear entire notice content body (Y: 18 to 127 = 110px) cleanly
-    tft.fillRect(0, 18, 160, 110, COLOR_BG);
-
-    // 3. Render the card body for Notice 1, Page 1
     renderDailyNoticeCard();
-
-    // Mark rendered to prevent 100Hz loop re-render flickering!
-    isScreenRendered = true;
   }
 
   // --------------------------------------------------------------------------
-  // Daily Notice Card Body (Smoothly updated when rotating notices)
-  // Maximize space: 6 full lines of summary text (was 4), zero wasted footer!
+  // Daily Notice Card: header (notice n/total, page), a priority/department
+  // line, the title (1-2 lines) and 3 or 2 lines of summary per page.
   // --------------------------------------------------------------------------
   void renderDailyNoticeCard() {
     if (dailyNoticesCount == 0) return;
     const DisplayNotice& notice = dailyNotices[currentDailyNoticeIndex];
 
-    String summaryText = notice.summary.length() > 0 ? notice.summary : notice.title;
-    int summaryLines = countWrappedLines(summaryText, 25);
-    int totalPages = (summaryLines + 5) / 6;
-    if (totalPages < 1) totalPages = 1;
+    int titleLines = dailyTitleLines(notice);
+    int linesPerPage = 4 - titleLines;
+    int totalPages = dailyTotalPages(notice);
     if (currentDailyNoticePage >= totalPages) currentDailyNoticePage = 0;
 
-    // Update Header Counter smoothly in-place with background color (zero flash)
-    tft.setCursor(6, 5);
-    tft.setTextColor(COLOR_TEXT_GOLD, COLOR_HEADER_BLUE);
-    tft.setTextSize(1);
-    char headerBuf[24];
+    canvas.fillScreen(0);
+    char headerBuf[16];
+    char pageTag[8] = "";
+    snprintf(headerBuf, sizeof(headerBuf), "NOTICE %d/%d", currentDailyNoticeIndex + 1, dailyNoticesCount);
     if (totalPages > 1) {
-      snprintf(headerBuf, sizeof(headerBuf), "* NOTICE [%d/%d] P%d/%d",
-               currentDailyNoticeIndex + 1, dailyNoticesCount,
-               currentDailyNoticePage + 1, totalPages);
-    } else {
-      snprintf(headerBuf, sizeof(headerBuf), "* NOTICE [%d/%d]",
-               currentDailyNoticeIndex + 1, dailyNoticesCount);
+      snprintf(pageTag, sizeof(pageTag), "P%d/%d", currentDailyNoticePage + 1, totalPages);
     }
-    tft.print(headerBuf);
-    int hLen = strlen(headerBuf);
-    for (int s = hLen; s < 20; s++) {
-      tft.print(' ');
+    drawHeader(headerBuf, totalPages > 1 ? pageTag : "ON");
+
+    // Priority tag (lit box for anything above normal), then the department
+    int metaX = 0;
+    if (notice.priority.length() > 0 && !notice.priority.equalsIgnoreCase("NORMAL")) {
+      String tag = notice.priority.substring(0, 9);
+      tag.toUpperCase();
+      int tagWidth = tag.length() * 6 + 3;
+      canvas.fillRect(0, 11, tagWidth, 9, 1);
+      canvas.setTextColor(0);
+      canvas.setCursor(2, 12);
+      canvas.print(tag);
+      canvas.setTextColor(1);
+      metaX = tagWidth + 3;
     }
+    String meta = notice.department.length() > 0 ? notice.department : notice.category;
+    int metaChars = (OLED_WIDTH - metaX) / 6;
+    if ((int)meta.length() > metaChars) meta = meta.substring(0, metaChars - 2) + "..";
+    canvas.setCursor(metaX, 12);
+    canvas.print(meta);
 
-    // Ensure Online Indicator remains intact
-    tft.setTextColor(COLOR_NORMAL, COLOR_HEADER_BLUE);
-    tft.setCursor(128, 5);
-    tft.print(F("ON"));
-    drawStatusDot(148, 8, 3, COLOR_NORMAL);
+    drawWrappedText(notice.title, 0, 22, OLED_TEXT_COLS, titleLines, 0, true);
+    int dividerY = 22 + titleLines * OLED_LINE_PITCH;
+    canvas.drawFastHLine(0, dividerY, OLED_WIDTH, 1);
 
-    // Badge area (Y: 20 to 32): clear only the 13px badge row
-    tft.fillRect(6, 20, 148, 13, COLOR_BG);
+    const String& summaryText = notice.summary.length() > 0 ? notice.summary : notice.title;
+    drawWrappedText(summaryText, 0, dividerY + 3, OLED_TEXT_COLS, linesPerPage, currentDailyNoticePage * linesPerPage);
 
-    // Priority badge
-    uint16_t pColor = getPriorityColor(notice.priority);
-    tft.fillRoundRect(6, 20, 44, 11, 2, pColor);
-    tft.setTextColor(COLOR_BG, pColor);
-    tft.setCursor(9, 22);
-    tft.print(notice.priority);
-
-    // Category & Department
-    tft.setTextColor(COLOR_TEXT_GOLD, COLOR_BG);
-    tft.setCursor(54, 22);
-    String meta = notice.category;
-    if (meta.length() > 0 && notice.department.length() > 0) {
-      meta += " * " + notice.department;
-    }
-    if (meta.length() > 17) {
-      meta = meta.substring(0, 17);
-    }
-    tft.print(meta);
-
-    tft.drawFastHLine(6, 33, 148, COLOR_PANEL);
-
-    // Notice Title (Compact font size 1, up to 2 lines word-wrapped)
-    String cleanTitle = sanitizeTitleText(notice.title);
-    drawWrappedText(cleanTitle, 6, 36, 25, 2, COLOR_TEXT_WHITE, COLOR_BG, 0, 10);
-
-    tft.drawFastHLine(6, 57, 148, COLOR_PANEL);
-
-    // Notice Summary: Now 6 full lines of text (was 4)!
-    summaryText = sanitizeTitleText(summaryText);
-    drawWrappedText(summaryText, 6, 60, 25, 6, COLOR_TEXT_CYAN, COLOR_BG, currentDailyNoticePage * 6, 10);
-
-    // Mark rendered
+    flush();
     isScreenRendered = true;
   }
 
@@ -923,7 +820,7 @@ private:
     if (n.priority.equalsIgnoreCase("EMERGENCY")) {
       Serial.println(F("║ 🚨 EMERGENCY CAMPUS BROADCAST ACTIVE                                ║"));
     } else {
-      Serial.println(F("║ 📢 NOW BROADCASTING NOTICE THROUGH 8Ω SPEAKER & 1.8\" TFT LCD        ║"));
+      Serial.println(F("║ 📢 NOW BROADCASTING NOTICE THROUGH 8Ω SPEAKER & 1.3\" OLED           ║"));
     }
     Serial.println(F("╠══════════════════════════════════════════════════════════════════════╣"));
     Serial.print(F("║ Title:      ")); Serial.println(n.title);
@@ -933,7 +830,7 @@ private:
       Serial.print(F("║ Message:    ")); Serial.println(n.summary);
     }
     Serial.println(F("║ Audio Out:  MAX98357A I2S (BCLK:26, LRC:25, DIN:27) -> 8Ω Speaker  ║"));
-    Serial.println(F("║ Display:    1.8\" TFT ST7735 SPI (SCLK:18, MOSI:23, CS:5, DC:4)     ║"));
+    Serial.println(F("║ Display:    1.3\" OLED 128x64 I2C (SDA:23, SCL:18)                  ║"));
     Serial.println(F("║ LED:        GPIO 21 ACTIVE (Notice Broadcasting Indicator)          ║"));
     Serial.println(F("╚══════════════════════════════════════════════════════════════════════╝\n"));
   }

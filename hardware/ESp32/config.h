@@ -10,7 +10,7 @@
 // EchoSphere ESP32 Smart Speaker & Live Notice Display Node Configuration
 // Hardware: Classic 38-Pin ESP32 NodeMCU DevKit (ESP-WROOM-32)
 // Audio:    MAX98357A I2S 3W Class-D Amplifier + 8Ω Speaker
-// Display:  1.8" TFT LCD Screen 128x160 SPI (ST7735)
+// Display:  1.3" OLED 128x64 I2C (SH1106, monochrome)
 // ============================================================================
 
 // ----------------------------------------------------------------------------
@@ -86,13 +86,10 @@
   19 // Optional SD_MODE (Shutdown): Driven HIGH to enable amp (or wire SD
      // to 3.3V)
 
-// --- B. 1.8" TFT LCD Screen 128x160 SPI ST7735 Pins (Outputs < 32) ---
-#define PIN_TFT_MOSI 23 // SPI Master Out Slave In / SDA
-#define PIN_TFT_SCLK 18 // SPI Serial Clock / SCK / SCL
-#define PIN_TFT_CS 5    // TFT Chip Select (CS)
-#define PIN_TFT_DC 4    // TFT Data / Command (DC / A0)
-#define PIN_TFT_RST 15  // TFT Reset (RES / RST)
-#define PIN_TFT_BL -1   // Backlight (BLK / LED) -> Wire to 3.3V or safe GPIO
+// --- B. 1.3" OLED 128x64 I2C (SH1106) Pins (Outputs < 32) ---
+// Module power: VCC -> ESP32 3V3 (3.3 V, not 5 V), GND -> GND
+#define PIN_OLED_SDA 23 // I2C Data (OLED SDA)
+#define PIN_OLED_SCL 18 // I2C Clock (OLED SCK / SCL)
 
 // --- C. Discrete Status LEDs (Outputs < 32) ---
 #define PIN_LED_BROADCAST                                                      \
@@ -113,14 +110,10 @@ static_assert(PIN_I2S_LRC < 32,
 static_assert(PIN_I2S_DIN < 32,
               "CRITICAL: PIN_I2S_DIN cannot be in pins 32-39!");
 static_assert(PIN_I2S_SD < 32, "CRITICAL: PIN_I2S_SD cannot be in pins 32-39!");
-static_assert(PIN_TFT_MOSI < 32,
-              "CRITICAL: PIN_TFT_MOSI cannot be in pins 32-39!");
-static_assert(PIN_TFT_SCLK < 32,
-              "CRITICAL: PIN_TFT_SCLK cannot be in pins 32-39!");
-static_assert(PIN_TFT_CS < 32, "CRITICAL: PIN_TFT_CS cannot be in pins 32-39!");
-static_assert(PIN_TFT_DC < 32, "CRITICAL: PIN_TFT_DC cannot be in pins 32-39!");
-static_assert(PIN_TFT_RST < 32,
-              "CRITICAL: PIN_TFT_RST cannot be in pins 32-39!");
+static_assert(PIN_OLED_SDA < 32,
+              "CRITICAL: PIN_OLED_SDA cannot be in pins 32-39!");
+static_assert(PIN_OLED_SCL < 32,
+              "CRITICAL: PIN_OLED_SCL cannot be in pins 32-39!");
 static_assert(PIN_LED_BROADCAST < 32,
               "CRITICAL: PIN_LED_BROADCAST cannot be in pins 32-39!");
 static_assert(PIN_LED_ONLINE < 32,
@@ -129,11 +122,14 @@ static_assert(PIN_LED_ONBOARD < 32,
               "CRITICAL: PIN_LED_ONBOARD cannot be in pins 32-39!");
 
 // ----------------------------------------------------------------------------
-// 5. Display Configuration (1.8" TFT 128x160 SPI ST7735)
+// 5. Display Configuration (1.3" OLED 128x64 I2C SH1106)
 // ----------------------------------------------------------------------------
-#define TFT_WIDTH 160  // Landscape width in pixels
-#define TFT_HEIGHT 128 // Landscape height in pixels
-#define TFT_ROTATION 3 // 1 or 3 for 160x128 landscape mode (3: TFT turned round in the off-breadboard layout)
+#define OLED_WIDTH 128         // Width in pixels
+#define OLED_HEIGHT 64         // Height in pixels
+#define OLED_I2C_ADDR 0x3C     // 7-bit I2C address of the OLED module
+#define OLED_COLUMN_OFFSET 2   // RAM column offset: SH1106 = 2, SSD1306 = 0
+#define OLED_ROTATION 0        // 0 = text top towards the pin header, 2 = upside down
+#define OLED_I2C_HZ 400000     // I2C bus clock in Hz
 
 #define DAILY_NOTICE_ROTATE_INTERVAL_MS                                        \
   5000 // Rotate through daily notices every 5 seconds when idle

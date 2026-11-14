@@ -9,7 +9,7 @@ Monitors concurrently:
 Directly measures and displays:
 - [T0] Website Notice Pushed (Timestamp when API receives notice)
 - [T1] Notice Enqueued in Speaker Queue
-- [T2] LCD Displays Notice (Hardware TFT activation timestamp)
+- [T2] LCD Displays Notice (Hardware display activation timestamp)
 - [T3] Audio Playback Starts (I2S audio stream begins)
 - [T4] Audio Playback Finishes
 - [T5] Repeat Gap (Exact elapsed seconds between repeat broadcast cycles)
@@ -80,9 +80,9 @@ class LatencyTracker:
             t_push = self.notice_push_time.get(ann_id)
             if t_push:
                 diff = now - t_push
-                print(f"\n>>> [{get_ts()}] [3. LCD DISPLAYED] ESP32 TFT rendered notice #{ann_id}! [LATENCY: {diff:.2f}s from Website Push] <<<")
+                print(f"\n>>> [{get_ts()}] [3. LCD DISPLAYED] ESP32 display rendered notice #{ann_id}! [LATENCY: {diff:.2f}s from Website Push] <<<")
             else:
-                print(f"\n>>> [{get_ts()}] [3. LCD DISPLAYED] ESP32 TFT rendered notice: '{title}' <<<")
+                print(f"\n>>> [{get_ts()}] [3. LCD DISPLAYED] ESP32 display rendered notice: '{title}' <<<")
 
     def record_audio_playing(self, ann_id, url):
         with self.lock:
@@ -172,7 +172,7 @@ def serial_monitor_thread(stop_event):
                     clean_line = line_str.encode("ascii", errors="backslashreplace").decode("ascii")
 
                     # Check for key hardware events
-                    if "TFT DISPLAY" in line_str or "ACTIVE NOTICE" in line_str or "STATE_PLAYING_ANNOUNCEMENT" in line_str:
+                    if "OLED DISPLAY" in line_str or "ACTIVE NOTICE" in line_str or "STATE_PLAYING_ANNOUNCEMENT" in line_str:
                         tracker.record_lcd_displayed(0, clean_line)
                     elif "AUDIO STREAM" in line_str or "Streaming 16-bit PCM" in line_str:
                         tracker.record_audio_playing(0, clean_line)

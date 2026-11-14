@@ -6,7 +6,7 @@
  * Hardware Setup:
  * 1. Classic 38-Pin ESP32 NodeMCU DevKit (ESP-WROOM-32)
  * 2. MAX98357A I2S 3W Class-D Amplifier + 8Ω Speaker
- * 3. 1.8" Color TFT LCD Screen 128x160 SPI (ST7735)
+ * 3. 1.3" OLED Screen 128x64 I2C (SH1106, one colour)
  * 4. Notice Broadcasting LED & Server Online Heartbeat LED
  * 
  * Hardware Functions:
@@ -19,22 +19,19 @@
  *    - Automatically reports completion back to the backend queue to auto-advance.
  * 
  * 2. Smart Notice Display & LED System:
- *    - When PLAYING: Displays currently broadcasting notice title with smooth scrolling ticker,
- *      priority badge, department, and dynamic 16-bar color audio visualizer.
+ *    - When PLAYING: Displays the currently broadcasting notice title, the spoken text
+ *      page by page, and a 16-bar audio visualizer.
  *      Illuminates Broadcasting LED on GPIO 21 (strobe flash in emergency).
- *    - When IDLE: Cycles smoothly through today's important notices from the app on the TFT screen.
+ *    - When IDLE: Cycles smoothly through today's important notices from the app on the OLED screen.
  *      GPIO 21 remains off, and GPIO 22 pulses on each backend heartbeat.
- *    - Supports 1.8" Color TFT ST7735 SPI and prints visual ASCII frames to Serial at 115200 baud.
+ *    - Drives the 1.3" OLED over I2C and prints visual ASCII frames to Serial at 115200 baud.
  * 
  * Safe Pinout Allocation (38-Pin NodeMCU):
  * - GPIO 26: I2S Bit Clock (BCLK) -> MAX98357A BCLK             [< 32, Output Safe]
  * - GPIO 25: I2S Left/Right Clock (LRC) -> MAX98357A LRC        [< 32, Output Safe]
  * - GPIO 27: I2S Serial Data (DIN) -> MAX98357A DIN             [< 32, Output Safe]
- * - GPIO 18: SPI SCLK -> 1.8" TFT SCLK / SCK                    [< 32, Output Safe]
- * - GPIO 23: SPI MOSI -> 1.8" TFT SDA / MOSI                    [< 32, Output Safe]
- * - GPIO  5: SPI CS -> 1.8" TFT CS                              [< 32, Output Safe]
- * - GPIO  4: TFT DC / A0 -> 1.8" TFT DC                         [< 32, Output Safe]
- * - GPIO 15: TFT RST / RES -> 1.8" TFT RES                      [< 32, Output Safe]
+ * - GPIO 18: I2C Clock -> 1.3" OLED SCK / SCL                   [< 32, Output Safe]
+ * - GPIO 23: I2C Data -> 1.3" OLED SDA                          [< 32, Output Safe]
  * - GPIO 21: Notice Broadcasting LED Indicator                  [< 32, Output Safe]
  * - GPIO 22: Heartbeat & Online Status LED                      [< 32, Output Safe]
  * - GPIO  2: DevKit Onboard Blue LED                            [< 32, Output Safe]
@@ -56,7 +53,7 @@
 #include <WiFiClientSecure.h>
 #include <ArduinoJson.h>
 #include <Adafruit_GFX.h>
-#include <Adafruit_ST7735.h>
+#include <Wire.h>
 #if __has_include(<driver/i2s_std.h>)
 #include <driver/i2s_std.h>
 #endif
