@@ -5,6 +5,7 @@ because "Entire College" (who should hear it) was read as "every speaker" (where
 Also checks that a notice keeps the audience it was published for.
 """
 import json
+from datetime import timedelta
 
 import pytest
 
@@ -16,7 +17,9 @@ from app.main import app
 from app.models.announcement_repeat_schedule import AnnouncementRepeatSchedule
 from app.models.speaker_command import SpeakerCommand
 from app.models.speaker_node import SpeakerNode
+from app.models.announcement import Announcement
 from app.models.speaker_queue import SpeakerQueue
+from app.services.hardware_speaker_service import utc_now
 
 client = TestClient(app)
 ADMIN = bearer("ESDev01")
@@ -72,6 +75,36 @@ def test_sending_a_notice_again_keeps_its_speaker():
     res = client.post("/api/v1/hardware/queue/add", headers=ADMIN, json={"announcement_id": nid})
     assert res.status_code == 200, res.text
     assert _play_targets(nid)[-1] == SPEAKER_1, "the notice must play on the speaker it was sent to, not on every speaker"
+
+
+def _live_queue_statuses(nid):
+    queue = client.get("/api/v1/hardware/queue", headers=ADMIN).json()
+    return [q["status"] for q in queue if q["announcement_id"] == nid]
+
+
+def test_an_older_notice_sent_again_stays_in_the_queue_while_it_plays():
+    nid = _publish("Old library timing", speaker_node_id=_node_id(SPEAKER_1))
+    _finish(nid)
+    with SessionLocal() as db:  # it was first queued on an earlier day
+        db.query(SpeakerQueue).filter(SpeakerQueue.announcement_id == nid).update(
+            {SpeakerQueue.scheduled_time: utc_now() - timedelta(days=3)}, synchronize_session=False)
+        db.commit()
+
+    res = client.post("/api/v1/hardware/queue/add", headers=ADMIN, json={"announcement_id": nid})
+    assert res.status_code == 200 and res.json()["is_playing"], res.text
+    assert _live_queue_statuses(nid) == ["Playing"], "the queue page must list a notice the speaker is playing"
+
+
+def test_a_notice_scheduled_for_an_earlier_day_stays_in_the_queue_when_sent_now():
+    nid = _publish("Old seminar reminder", deliver_speaker=False)
+    with SessionLocal() as db:
+        db.query(Announcement).filter(Announcement.id == nid).update(
+            {Announcement.scheduled_at: utc_now() - timedelta(days=3)}, synchronize_session=False)
+        db.commit()
+
+    res = client.post("/api/v1/hardware/queue/add", headers=ADMIN, json={"announcement_id": nid})
+    assert res.status_code == 200 and res.json()["is_playing"], res.text
+    assert _live_queue_statuses(nid) == ["Playing"]
 
 
 def test_sending_a_notice_again_to_every_speaker():

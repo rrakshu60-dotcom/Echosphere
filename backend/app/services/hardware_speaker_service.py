@@ -857,6 +857,9 @@ def enqueue_and_broadcast_announcement(
     existing_item = db.query(SpeakerQueue).filter(SpeakerQueue.announcement_id == announcement_id).first()
     active_playing = db.query(SpeakerQueue).filter(SpeakerQueue.status == "Playing").first()
     is_future_scheduled = _is_future_time(scheduled_time, now)
+    # When this queue entry is due. A notice sent now is due now, whatever day it was first scheduled or
+    # queued for: the queue list drops entries left over from earlier days.
+    due_time = scheduled_time if is_future_scheduled else now
 
     active_ann_id = getattr(active_playing, "announcement_id", None) if active_playing else None
 
@@ -922,7 +925,7 @@ def enqueue_and_broadcast_announcement(
             speaker_node_id=speaker_node_id,
             queue_position=1 if is_emergency or should_play else active_items_count + 1,
             status=item_status,
-            scheduled_time=scheduled_time or now,
+            scheduled_time=due_time,
             played_at=now if should_play else None,
             duration_seconds=dur_secs,
         )
@@ -951,6 +954,7 @@ def enqueue_and_broadcast_announcement(
                 }
 
         setattr(existing_item, "speaker_node_id", speaker_node_id)
+        setattr(existing_item, "scheduled_time", due_time)
         if should_play:
             setattr(existing_item, "status", "Playing")
             setattr(existing_item, "played_at", now)
@@ -960,7 +964,6 @@ def enqueue_and_broadcast_announcement(
             setattr(existing_item, "status", item_status)
             setattr(existing_item, "played_at", None)
             setattr(existing_item, "queue_position", active_items_count + 1)
-            setattr(existing_item, "scheduled_time", scheduled_time or now)
 
         setattr(existing_item, "duration_seconds", dur_secs)
         setattr(existing_item, "failure_reason", None)
