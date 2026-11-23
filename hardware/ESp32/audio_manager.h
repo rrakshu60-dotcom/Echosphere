@@ -20,6 +20,8 @@
 #define I2S_SAMPLE_RATE       44100
 #define I2S_PORT_NUM          I2S_NUM_0
 #define BUFFER_SAMPLES_COUNT  256
+#define I2S_DMA_DESC_NUM      24
+#define I2S_DMA_FRAME_NUM     512
 
 #if defined(ESP_IDF_VERSION_MAJOR) && (ESP_IDF_VERSION_MAJOR >= 5)
   #define ECHOSPHERE_I2S_V5 1
@@ -79,8 +81,8 @@ public:
 #ifdef ECHOSPHERE_I2S_V5
     if (tx_handle == nullptr) {
       i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
-      chan_cfg.dma_desc_num = 24;  // 24 descriptors * 512 frames = 12,288 frames = 512ms buffer headroom!
-      chan_cfg.dma_frame_num = 512;
+      chan_cfg.dma_desc_num = I2S_DMA_DESC_NUM;    // 24 descriptors * 512 frames = 12,288 frames
+      chan_cfg.dma_frame_num = I2S_DMA_FRAME_NUM;  // (~280 ms at 44.1 kHz, ~770 ms at 16 kHz)
       chan_cfg.auto_clear_after_cb = true;  // play silence when no new audio arrives, never loop old buffers
       esp_err_t err = i2s_new_channel(&chan_cfg, &tx_handle, NULL);
       if (err != ESP_OK) {
@@ -290,11 +292,18 @@ public:
     }
   }
 
-  void stopAudio() {
+  // drain = true lets the audio still queued in the DMA ring play out before the channel stops.
+  // i2s_channel_write returns as soon as data fits in the ring, so a short chime sits there almost
+  // entirely when this is called; stopping without draining discards it (no audible sound).
+  // Pass drain = false only to cut playback short on purpose (preempted / stopped stream).
+  void stopAudio(bool drain = true) {
     if (!isInitialized) return;
     isPlaying = false;
 #ifdef ECHOSPHERE_I2S_V5
     if (tx_handle) {
+      if (drain && txEnabled) {
+        delay((uint32_t)I2S_DMA_DESC_NUM * I2S_DMA_FRAME_NUM * 1000UL / currentSampleRate + 20);
+      }
       // 1. Flush DMA ring with silence to eliminate looping sine wave residue
       int16_t zeroBuf[256 * 2] = {0}; // 1024 bytes (256 stereo frames)
       size_t written = 0;
@@ -711,7 +720,7 @@ public:
       Serial.println(F(" bytes delivered to 8Ω speaker)"));
     }
 
-    stopAudio();
+    stopAudio(!lastStreamPreempted);
     // Restore default sample rate for standard chimes AFTER DMA has fully drained
     setSampleRate(I2S_SAMPLE_RATE);
     isPlaying = false;
