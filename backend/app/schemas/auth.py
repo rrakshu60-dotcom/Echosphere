@@ -23,3 +23,4 @@ class TokenResponse(BaseModel):
     usn: Optional[str] = None
     employee_id: Optional[str] = None
     department_id: Optional[int] = None
+    department: Optional[str] = None

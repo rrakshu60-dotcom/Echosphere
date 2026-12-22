@@ -34,6 +34,14 @@ from app.services.session_service import (
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
 
+def _department_code(user: User) -> Optional[str]:
+    """Short department code (e.g. AIML), the same value notices carry as their department."""
+    department = getattr(user, "department", None)
+    if department is None:
+        return None
+    return department.code or department.name
+
+
 def _to_token_response(access_token: str, user: User, refresh_token: str, session: UserSession) -> TokenResponse:
     return TokenResponse(
         access_token=access_token,
@@ -47,6 +55,7 @@ def _to_token_response(access_token: str, user: User, refresh_token: str, sessio
         usn=str(user.usn) if getattr(user, "usn", None) else None,
         employee_id=str(user.employee_id) if getattr(user, "employee_id", None) else None,
         department_id=int(user.department_id) if getattr(user, "department_id", None) else None,
+        department=_department_code(user),
     )
 
 
