@@ -23,10 +23,14 @@ from app.api.v1.repeat_schedule import router as repeat_schedule_router
 from app.api.v1.audit_access import router as audit_access_router
 import app.models
 from app.models.speaker_command import SpeakerCommand
+from app.core.log_redaction import install_log_redaction
 from app.core.rate_limiter import limiter
 from app.db.database import Base, engine
 from app.db.database import SessionLocal as _QueueSessionFactory
 from app.core.queue_signal import install_session_hooks
+
+# The live-update socket carries its sign-in token in the address: hide it in the server logs
+install_log_redaction()
 
 # Wake the speaker queue daemon instantly on any queue / schedule / announcement commit
 install_session_hooks(_QueueSessionFactory)
