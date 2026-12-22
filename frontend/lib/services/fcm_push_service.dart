@@ -80,7 +80,12 @@ class FcmPushService {
         debugPrint('🔥 [FCM FOREGROUND] Notice arrived: ${message.notification?.title}');
         final title = message.notification?.title ?? message.data['title'] ?? 'Campus Announcement';
         final body = message.notification?.body ?? message.data['body'] ?? 'New notification received';
-        snackBar(body, title: title);
+        // An approval result replaces the live-sync alert for the same notice, so it looks the same
+        if (message.data['type'] == 'APPROVAL_RESULT') {
+          approvalSnackBar(body, title: title, approved: message.data['status'] == 'APPROVED');
+        } else {
+          snackBar(body, title: title);
+        }
       });
 
       // 7. Background message opened listener (App was in background)

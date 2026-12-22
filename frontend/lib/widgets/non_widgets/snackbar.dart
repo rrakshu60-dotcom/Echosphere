@@ -571,6 +571,23 @@ void successSnackBar(
   );
 }
 
+/// Green for an approved notice, red for a rejected one.
+void approvalSnackBar(
+  String message, {
+  required String title,
+  required bool approved,
+}) {
+  snackBar(
+    message,
+    title: title,
+    duration: 6000,
+    maxLines: 4,
+    icon: approved ? Icons.check_circle_outline_rounded : Icons.cancel_outlined,
+    iconColor: approved ? const Color(0xFF2E7D32) : const Color(0xFFC62828),
+    showCloseButton: true,
+  );
+}
+
 void errorSnackBar(
   String message, {
   String? title,

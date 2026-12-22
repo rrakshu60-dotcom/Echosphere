@@ -169,54 +169,91 @@ class FirebasePushService:
         if app is None:
             return [{"status": "not_configured", "topic": audience}]
 
-        from firebase_admin import messaging
-        from app.models.push_device import PushDevice
-        from app.models.user import User
-
-        from app.models.user_session import UserSession
-        from app.services.session_service import is_session_open
-        # Only devices whose sign-in session is still open (sign-out / an admin ending it stops pushes)
-        rows = (db.query(PushDevice, User, UserSession)
-                .join(User, User.id == PushDevice.user_id)
-                .join(UserSession, UserSession.id == PushDevice.session_id)
-                .filter(User.is_active == True).all())
-        devices = [d for d, u, sess in rows if is_session_open(sess) and user_in_audience(u, audience)]
+        devices = [d for d, u in _signed_in_devices(db) if user_in_audience(u, audience)]
         if not devices:
             return [{"status": "no_devices", "topic": audience}]
 
-        notice_url = f"https://echosphere-2jf.pages.dev/announcement?id={announcement_id}"
+        notice_url = _notice_url(announcement_id)
         data = {"announcement_id": str(announcement_id), "title": title, "category": category or "General",
                 "priority": str(priority), "audio_url": audio_url or "", "click_action": "FLUTTER_NOTIFICATION_CLICK"}
         shown_title = f"🚨 EMERGENCY: {title}" if is_emergency else f"📢 {title}"
         body = description[:160] + ("..." if len(description) > 160 else "")
-        sent, dead = 0, []
-        for start in range(0, len(devices), 500):
-            batch = devices[start:start + 500]
-            message = messaging.MulticastMessage(
-                tokens=[d.token for d in batch],
-                notification=messaging.Notification(title=shown_title, body=body),
-                data=data,
-                android=messaging.AndroidConfig(priority="high", notification=messaging.AndroidNotification(
-                    channel_id="emergency_alerts" if is_emergency else "campus_announcements", sound="default")),
-                webpush=messaging.WebpushConfig(fcm_options=messaging.WebpushFCMOptions(link=notice_url)),
-            )
-            try:
-                result = messaging.send_each_for_multicast(message, app=app)
-            except Exception as e:
-                logger.error(f"[FCM] push failed: {type(e).__name__}")
-                return [{"status": "error", "topic": audience, "error": type(e).__name__}]
-            sent += result.success_count
-            for device, r in zip(batch, result.responses):
-                if not r.success and isinstance(r.exception, (messaging.UnregisteredError, messaging.SenderIdMismatchError)):
-                    dead.append(device.id)
-        if dead:
-            db.query(PushDevice).filter(PushDevice.id.in_(dead)).delete(synchronize_session=False)
-            db.commit()
+        sent, error = _multicast(db, app, devices, shown_title, body, data, notice_url,
+                                 "emergency_alerts" if is_emergency else "campus_announcements")
+        if error:
+            return [{"status": "error", "topic": audience, "error": error}]
         status = "sent" if sent else "error"
         return [{"status": status, "topic": f"{sent} device(s) ({audience})", "error": None if sent else "no device accepted it"}]
 
+    @staticmethod
+    def send_user_push(db, user_id: int, title: str, body: str, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Pushes a personal alert to one user's signed-in devices only."""
+        app = get_firebase_admin_app()
+        if app is None:
+            return {"status": "not_configured"}
+        devices = [d for d, u in _signed_in_devices(db, user_id)]
+        if not devices:
+            return {"status": "no_devices"}
+        payload = {str(k): str(v) if v is not None else "" for k, v in data.items()}
+        payload.setdefault("click_action", "FLUTTER_NOTIFICATION_CLICK")
+        link = _notice_url(payload.get("announcement_id", ""))
+        sent, error = _multicast(db, app, devices, title, body, payload, link, "campus_announcements")
+        return {"status": "sent" if sent else "error", "sent": sent, "error": error}
+
 
 firebase_push_service = FirebasePushService()
+
+
+def _notice_url(announcement_id) -> str:
+    return f"https://echosphere-2jf.pages.dev/announcement?id={announcement_id}"
+
+
+def _signed_in_devices(db, user_id: Optional[int] = None) -> list:
+    """(device, user) pairs whose sign-in session is still open (sign-out / an admin ending it stops pushes)."""
+    from app.models.push_device import PushDevice
+    from app.models.user import User
+    from app.models.user_session import UserSession
+    from app.services.session_service import is_session_open
+
+    query = (db.query(PushDevice, User, UserSession)
+             .join(User, User.id == PushDevice.user_id)
+             .join(UserSession, UserSession.id == PushDevice.session_id)
+             .filter(User.is_active == True))
+    if user_id is not None:
+        query = query.filter(PushDevice.user_id == user_id)
+    return [(d, u) for d, u, sess in query.all() if is_session_open(sess)]
+
+
+def _multicast(db, app, devices: list, title: str, body: str, data: Dict[str, str], link: str,
+               channel_id: str) -> tuple[int, Optional[str]]:
+    """Sends one message to the devices and forgets dead tokens. Returns (delivered count, error name)."""
+    from firebase_admin import messaging
+    from app.models.push_device import PushDevice
+
+    sent, dead = 0, []
+    for start in range(0, len(devices), 500):
+        batch = devices[start:start + 500]
+        message = messaging.MulticastMessage(
+            tokens=[d.token for d in batch],
+            notification=messaging.Notification(title=title, body=body),
+            data=data,
+            android=messaging.AndroidConfig(priority="high", notification=messaging.AndroidNotification(
+                channel_id=channel_id, sound="default")),
+            webpush=messaging.WebpushConfig(fcm_options=messaging.WebpushFCMOptions(link=link)),
+        )
+        try:
+            result = messaging.send_each_for_multicast(message, app=app)
+        except Exception as e:
+            logger.error(f"[FCM] push failed: {type(e).__name__}")
+            return sent, type(e).__name__
+        sent += result.success_count
+        for device, r in zip(batch, result.responses):
+            if not r.success and isinstance(r.exception, (messaging.UnregisteredError, messaging.SenderIdMismatchError)):
+                dead.append(device.id)
+    if dead:
+        db.query(PushDevice).filter(PushDevice.id.in_(dead)).delete(synchronize_session=False)
+        db.commit()
+    return sent, None
 
 
 STAFF_ROLES = {"dev admin", "developer", "college admin", "principal", "hod", "teacher"}

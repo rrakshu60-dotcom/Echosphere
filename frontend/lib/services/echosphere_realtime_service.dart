@@ -14,6 +14,8 @@ class EchosphereRealtimeEvent {
   final String? remarks;
   final String? approverName;
   final String? creatorName;
+  final int? createdBy;
+  final int? approverId;
   final Map<String, dynamic> rawData;
 
   EchosphereRealtimeEvent({
@@ -24,6 +26,8 @@ class EchosphereRealtimeEvent {
     this.remarks,
     this.approverName,
     this.creatorName,
+    this.createdBy,
+    this.approverId,
     required this.rawData,
   });
 
@@ -36,6 +40,8 @@ class EchosphereRealtimeEvent {
       remarks: json['remarks'] as String?,
       approverName: json['approver_name'] as String?,
       creatorName: json['creator_name'] as String?,
+      createdBy: json['created_by'] as int?,
+      approverId: json['approver_id'] as int?,
       rawData: json,
     );
   }

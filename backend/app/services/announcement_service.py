@@ -695,6 +695,33 @@ def _hod_moderation_refusal(announcement, current_user: User) -> str | None:
     return None
 
 
+def _alert_creator(db: Session, announcement, approver: User, approved: bool, remarks: Optional[str] = None) -> None:
+    """Tells the person who wrote a notice that it was approved or rejected. Never fails the moderation."""
+    try:
+        creator_id = announcement.created_by
+        if not creator_id or creator_id == approver.id:
+            return
+        from app.services.firebase_push_service import firebase_push_service
+
+        body = announcement.title
+        if not approved and remarks:
+            body = f"{body} — Reason: {remarks}"
+        firebase_push_service.send_user_push(
+            db,
+            creator_id,
+            "Notice approved" if approved else "Notice rejected",
+            body[:500],
+            {
+                "type": "APPROVAL_RESULT",
+                "announcement_id": str(announcement.id),
+                "status": "APPROVED" if approved else "REJECTED",
+            },
+        )
+    except Exception as e:
+        db.rollback()
+        logger.warning(f"Could not alert the creator of a moderated notice: {e}")
+
+
 def approve_announcement_service(
     db: Session,
     announcement_id: int,
@@ -807,10 +834,14 @@ def approve_announcement_service(
         current_user=current_user,
     )
 
+    _alert_creator(db, updated_announcement, current_user, approved=True)
+
     try:
         ws_manager.broadcast_sync({
             "event": "ANNOUNCEMENT_APPROVED",
             "announcement_id": updated_announcement.id,
+            "created_by": updated_announcement.created_by,
+            "approver_id": current_user.id,
             "title": updated_announcement.title,
             "status": "PUBLISHED",
             "approver_name": current_user.full_name,
@@ -901,10 +932,14 @@ def reject_announcement_service(
         description=f"Rejected announcement: {announcement.title}",
     )
 
+    _alert_creator(db, announcement, current_user, approved=False, remarks=request.remarks)
+
     try:
         ws_manager.broadcast_sync({
             "event": "ANNOUNCEMENT_REJECTED",
             "announcement_id": announcement.id,
+            "created_by": announcement.created_by,
+            "approver_id": current_user.id,
             "title": announcement.title,
             "status": "REJECTED",
             "approver_name": current_user.full_name,
@@ -1077,6 +1112,26 @@ def batch_moderate_service(
                 )
             except Exception as ex:
                 logger.warning(f"Batch post-approval broadcast warning on ID #{ann.id}: {ex}")
+
+    # Tell each creator, as a single approve/reject does
+    approved = action == "APPROVE"
+    for ann_id in affected_ids:
+        try:
+            ann = get_announcement_by_id(db, ann_id)
+            _alert_creator(db, ann, current_user, approved=approved, remarks=request.remarks)
+            ws_manager.broadcast_sync({
+                "event": "ANNOUNCEMENT_APPROVED" if approved else "ANNOUNCEMENT_REJECTED",
+                "announcement_id": ann.id,
+                "created_by": ann.created_by,
+                "approver_id": current_user.id,
+                "title": ann.title,
+                "status": "PUBLISHED" if approved else "REJECTED",
+                "approver_name": current_user.full_name,
+                "remarks": remarks_text,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            })
+        except Exception as e:
+            logger.warning(f"Batch creator alert warning on ID #{ann_id}: {e}")
 
     # WebSocket broadcast for real-time live feed updates
     try:

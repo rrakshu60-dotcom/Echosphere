@@ -680,6 +680,7 @@ class AnnouncementController extends GetxController {
   void _handleLiveEvent(EchosphereRealtimeEvent event) {
     if (event.announcementId == null) return;
     final id = event.announcementId!;
+    _alertIfMyNotice(event);
 
     if (event.event == 'ANNOUNCEMENT_APPROVED') {
       final idx = _rawAnnouncements.indexWhere((a) => a.id == id);
@@ -718,6 +719,22 @@ class AnnouncementController extends GetxController {
       _rawAnnouncements.refresh();
       update();
     }
+  }
+
+  /// A visible alert when someone else approved or rejected a notice the signed-in user created.
+  void _alertIfMyNotice(EchosphereRealtimeEvent event) {
+    final approved = event.event == 'ANNOUNCEMENT_APPROVED';
+    if (!approved && event.event != 'ANNOUNCEMENT_REJECTED') return;
+    if (!Get.isRegistered<AuthController>()) return;
+    final myId = Get.find<AuthController>().currentUser.value?.id;
+    if (myId == null || event.createdBy != myId || event.approverId == myId) return;
+    final title = event.title ?? 'Your notice';
+    final remarks = event.remarks ?? '';
+    approvalSnackBar(
+      approved || remarks.isEmpty ? title : '$title — $remarks',
+      title: approved ? 'Notice approved' : 'Notice rejected',
+      approved: approved,
+    );
   }
 
   Future<void> _silentApprovalQueueSync() async {
