@@ -120,6 +120,15 @@ class AnnouncementModel {
         targetAudience = sanitizeText(targetAudience),
         aiSummary = aiSummary != null ? sanitizeText(aiSummary) : null;
 
+  /// When the notice went live: the approval time for notices that needed
+  /// approval, a later scheduled time if it had one, otherwise the created time.
+  DateTime get publishedAt {
+    final base = approvedAt ?? createdAt;
+    final scheduled = scheduledAt;
+    if (scheduled != null && scheduled.isAfter(base)) return scheduled;
+    return base;
+  }
+
   AnnouncementModel copyWith({
     int? id,
     String? title,
@@ -757,14 +766,14 @@ class AnnouncementController extends GetxController {
     final sorted = List<AnnouncementModel>.from(list);
     switch (sortBy.value) {
       case 'Oldest First':
-        sorted.sort((a, b) => a.createdAt.compareTo(b.createdAt));
+        sorted.sort((a, b) => a.publishedAt.compareTo(b.publishedAt));
         break;
       case 'Highest Priority':
         sorted.sort((a, b) {
           final rankA = _priorityRank(a.priority, a.emergencyLevel);
           final rankB = _priorityRank(b.priority, b.emergencyLevel);
           if (rankA != rankB) return rankB.compareTo(rankA);
-          return b.createdAt.compareTo(a.createdAt);
+          return b.publishedAt.compareTo(a.publishedAt);
         });
         break;
       case 'Lowest Priority':
@@ -772,7 +781,7 @@ class AnnouncementController extends GetxController {
           final rankA = _priorityRank(a.priority, a.emergencyLevel);
           final rankB = _priorityRank(b.priority, b.emergencyLevel);
           if (rankA != rankB) return rankA.compareTo(rankB);
-          return b.createdAt.compareTo(a.createdAt);
+          return b.publishedAt.compareTo(a.publishedAt);
         });
         break;
       case 'Title (A-Z)':
@@ -786,12 +795,12 @@ class AnnouncementController extends GetxController {
           final scoreA = (getRelevanceFor(a)['score'] as num?)?.toDouble() ?? 0.0;
           final scoreB = (getRelevanceFor(b)['score'] as num?)?.toDouble() ?? 0.0;
           if (scoreA != scoreB) return scoreB.compareTo(scoreA);
-          return b.createdAt.compareTo(a.createdAt);
+          return b.publishedAt.compareTo(a.publishedAt);
         });
         break;
       case 'Newest First':
       default:
-        sorted.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+        sorted.sort((a, b) => b.publishedAt.compareTo(a.publishedAt));
         break;
     }
     return sorted;
@@ -807,7 +816,7 @@ class AnnouncementController extends GetxController {
     final semester = user?.semester ?? 5;
 
     final filtered = _rawAnnouncements.where((a) {
-      final diffDays = now.difference(a.createdAt).inDays;
+      final diffDays = now.difference(a.publishedAt).inDays;
 
       final isScheduledDue = a.status == 'SCHEDULED' &&
           a.scheduledAt != null &&
@@ -996,7 +1005,7 @@ class AnnouncementController extends GetxController {
     final now = DateTime.now();
     final filtered = _rawAnnouncements.where((a) {
       if (a.status == 'ARCHIVED') return true;
-      final diffDays = now.difference(a.createdAt).inDays;
+      final diffDays = now.difference(a.publishedAt).inDays;
       return diffDays > 7;
     }).toList();
     return _applySort(filtered);
@@ -1015,9 +1024,9 @@ class AnnouncementController extends GetxController {
   List<AnnouncementModel> get todayAnnouncements {
     final now = DateTime.now();
     final filtered = announcements.where((a) {
-      return a.createdAt.year == now.year &&
-          a.createdAt.month == now.month &&
-          a.createdAt.day == now.day;
+      return a.publishedAt.year == now.year &&
+          a.publishedAt.month == now.month &&
+          a.publishedAt.day == now.day;
     }).toList();
     return _applySort(filtered);
   }
@@ -1099,9 +1108,9 @@ class AnnouncementController extends GetxController {
       }
 
       if (showTodayOnly.value) {
-        final isToday = a.createdAt.year == now.year &&
-            a.createdAt.month == now.month &&
-            a.createdAt.day == now.day;
+        final isToday = a.publishedAt.year == now.year &&
+            a.publishedAt.month == now.month &&
+            a.publishedAt.day == now.day;
         if (!isToday) return false;
       }
 
@@ -1144,7 +1153,7 @@ class AnnouncementController extends GetxController {
         final scoreA = (getRelevanceFor(a)['score'] as num?)?.toDouble() ?? 0.0;
         final scoreB = (getRelevanceFor(b)['score'] as num?)?.toDouble() ?? 0.0;
         if (scoreA != scoreB) return scoreB.compareTo(scoreA);
-        return b.createdAt.compareTo(a.createdAt);
+        return b.publishedAt.compareTo(a.publishedAt);
       });
     }
     return sorted;

@@ -269,7 +269,7 @@ class _PriorityCarouselState extends State<PriorityCarousel> {
                     item: item,
                     pColor: pColor,
                     isEmergency: isEmergency,
-                    timeAgo: _timeAgo(item.createdAt),
+                    timeAgo: _timeAgo(item.publishedAt),
                     theme: theme,
                   ),
                 ),
@@ -741,7 +741,7 @@ class _AnnouncementFeedCardState extends State<AnnouncementFeedCard> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Text(
-                          _timeAgo(widget.notice.createdAt),
+                          _timeAgo(widget.notice.publishedAt),
                           style: TextStyle(
                             fontSize: 11,
                             color: isDark ? theme.colorScheme.onSurface.withOpacity(0.6) : const Color(0xFF64748B),

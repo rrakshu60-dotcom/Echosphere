@@ -328,7 +328,7 @@ class _AnnouncementDetailPageState extends State<AnnouncementDetailPage> {
                                           ),
                                         ),
                                         Text(
-                                          'Department: ${announcement.department} \u2022 ${formatCampusTime(announcement.createdAt, "MMMM dd, yyyy \u2022 hh:mm a")}',
+                                          'Department: ${announcement.department} \u2022 ${formatCampusTime(announcement.publishedAt, "MMMM dd, yyyy \u2022 hh:mm a")}',
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                           style: TextStyle(

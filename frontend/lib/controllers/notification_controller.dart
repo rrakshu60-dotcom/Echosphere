@@ -100,7 +100,7 @@ class NotificationController extends GetxController {
         'title': a.title,
         'message': a.aiSummary ?? a.description,
         'type': typeStr,
-        'time': a.createdAt,
+        'time': a.publishedAt,
         'announcement': a,
       };
     }).toList();
