@@ -319,9 +319,15 @@ class EchosphereApiService {
   }
 
   // --- Announcements Endpoints ---
-  Future<List<dynamic>> getAnnouncements({String? status, int? categoryId}) async {
-    final key = 'announcements_${status ?? ""}_${categoryId ?? ""}';
-    return _coalesce<List<dynamic>>(key, () async {
+  Future<List<dynamic>> getAnnouncements({String? status, int? categoryId}) async =>
+      await tryGetAnnouncements(status: status, categoryId: categoryId) ?? [];
+
+  /// Like [getAnnouncements], but returns null when the request failed, so that a refused or
+  /// failed request can be told apart from a server that has no notices.
+  Future<List<dynamic>?> tryGetAnnouncements({String? status, int? categoryId}) async {
+    // Keyed by session, so a new sign-in never shares a request sent before it
+    final key = 'announcements_${sessions.sessionId ?? ""}_${status ?? ""}_${categoryId ?? ""}';
+    return _coalesce<List<dynamic>?>(key, () async {
       try {
         final queryParams = <String, dynamic>{};
         if (status != null) queryParams['status'] = status;
@@ -340,7 +346,7 @@ class EchosphereApiService {
           serverStatus.value = ServerConnectionStatus.connecting;
         }
         debugPrint('Error fetching announcements: $e');
-        return [];
+        return null;
       }
     });
   }
@@ -488,7 +494,7 @@ class EchosphereApiService {
   }
 
   Future<List<dynamic>> getApprovalQueue() async {
-    const key = 'approval_queue';
+    final key = 'approval_queue_${sessions.sessionId ?? ""}';
     return _coalesce<List<dynamic>>(key, () async {
       try {
         final response = await _dio.get(

@@ -478,6 +478,10 @@ class AnnouncementController extends GetxController {
 
   StreamSubscription<EchosphereRealtimeEvent>? _realtimeSubscription;
   Timer? _periodicSyncTimer;
+  Worker? _signInWorker;
+
+  /// Changes on every sign-in and sign-out, so a reply to an earlier user's request is ignored.
+  int _signInCount = 0;
 
   final Set<int> _persistedApprovedIds = <int>{};
   final Set<int> _persistedRejectedIds = <int>{};
@@ -598,10 +602,10 @@ class AnnouncementController extends GetxController {
     super.onInit();
     _loadPersistedPlayedSpeakerNotices();
     _loadPersistedApprovalStatus();
-    _loadPersistentCache();
+    final cacheLoaded = _loadPersistentCache();
+    _followSignIn(cacheLoaded);
     if (!Get.testMode) {
       _initRealtimeSync();
-      fetchAnnouncements();
       _startPeriodicSync();
     }
   }
@@ -610,7 +614,41 @@ class AnnouncementController extends GetxController {
   void onClose() {
     _realtimeSubscription?.cancel();
     _periodicSyncTimer?.cancel();
+    _signInWorker?.dispose();
     super.onClose();
+  }
+
+  /// Notices belong to the signed-in user: load them after every sign-in, drop them on sign-out.
+  void _followSignIn(Future<void> cacheLoaded) {
+    if (!Get.isRegistered<AuthController>()) {
+      if (!Get.testMode) fetchAnnouncements();
+      return;
+    }
+    final auth = Get.find<AuthController>();
+    _signInWorker = ever<bool>(auth.isLoggedIn, (signedIn) {
+      _signInCount++;
+      if (signedIn) {
+        fetchAnnouncements();
+      } else {
+        _clearNotices();
+      }
+    });
+    if (Get.testMode) return;
+    if (auth.isLoggedIn.value) fetchAnnouncements();
+    // The device copy may be from an earlier user: drop it when nobody is signed in
+    Future.wait([auth.sessionRestored, cacheLoaded]).then((_) {
+      if (!auth.isLoggedIn.value) _clearNotices();
+    });
+  }
+
+  bool get _isSignedOut =>
+      Get.isRegistered<AuthController>() && !Get.find<AuthController>().isLoggedIn.value;
+
+  void _clearNotices() {
+    _rawAnnouncements.clear();
+    relevanceScores.clear();
+    isLoading.value = false;
+    update();
   }
 
   void _initRealtimeSync() {
@@ -674,9 +712,12 @@ class AnnouncementController extends GetxController {
   }
 
   Future<void> _silentApprovalQueueSync() async {
+    if (_isSignedOut) return;
+    final signIn = _signInCount;
     try {
       final api = EchosphereApiService();
       final queueData = await api.getApprovalQueue();
+      if (signIn != _signInCount) return;
       if (queueData.isNotEmpty) {
         bool changed = false;
         final currentList = _rawAnnouncements.toList();
@@ -846,6 +887,9 @@ class AnnouncementController extends GetxController {
   }
 
   Future<void> fetchAnnouncements() async {
+    // The server only gives notices to signed-in users
+    if (!Get.testMode && _isSignedOut) return;
+    final signIn = _signInCount;
     if (_rawAnnouncements.isEmpty) {
       isLoading.value = true;
     }
@@ -856,9 +900,9 @@ class AnnouncementController extends GetxController {
         final isStudent = (auth?.currentUser.value?.role ?? 'Student').toLowerCase() == 'student';
 
         // Fetch public notices and approval queue (approval queue only for faculty/admin)
-        final List<dynamic> publicData = await api.getAnnouncements().catchError((err) {
+        final List<dynamic>? publicData = await api.tryGetAnnouncements().catchError((err) {
           debugPrint('Public announcements fetch notice: $err');
-          return <dynamic>[];
+          return null;
         });
 
         final List<dynamic> queueData = isStudent
@@ -867,6 +911,14 @@ class AnnouncementController extends GetxController {
                 debugPrint('Approval queue fetch notice: $err');
                 return <dynamic>[];
               });
+
+        if (signIn != _signInCount) return;
+        if (publicData == null) {
+          // Refused or failed: keep the notices already shown instead of showing none
+          isLoading.value = false;
+          update();
+          return;
+        }
 
         final List<AnnouncementModel> fetched = [];
         if (publicData.isNotEmpty) {
