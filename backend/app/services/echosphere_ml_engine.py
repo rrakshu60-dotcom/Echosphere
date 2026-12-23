@@ -1011,8 +1011,7 @@ class EchoSphereMLEngine:
                 if is_student:
                     text = (
                         f"### Password Management for Students\n\n"
-                        f"- Use the **Forgot Password?** option on the login screen to receive a secure reset link.\n"
-                        f"- Alternatively, contact your Department HoD or College Admin to issue a credential reset token."
+                        f"- Contact your Department HoD or College Admin for help with your password."
                     )
                 else:
                     text = (

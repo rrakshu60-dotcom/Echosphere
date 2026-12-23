@@ -381,8 +381,7 @@ class EchosphereAiController extends GetxController {
     if (q.contains('password') || q.contains('change password') || q.contains('security')) {
       if (role == 'Student') {
         return '### Password Recovery for Students\n\n'
-            '- Tap **Forgot Password?** on the sign-in screen to generate a reset token.\n'
-            '- Alternatively, request your Department HoD or Class Teacher to issue a credential reset.';
+            '- Contact your Department HoD or College Admin for help with your password.';
       }
       return '### Change Password ($role)\n\n'
           '1. Open the **Profile** tab.\n'

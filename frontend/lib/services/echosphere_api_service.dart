@@ -282,42 +282,6 @@ class EchosphereApiService {
     }
   }
 
-  Future<Map<String, dynamic>> forgotPassword(String identifier) async {
-    try {
-      final response = await _dio.post(
-        '/auth/forgot-password',
-        data: {'identifier': identifier},
-      );
-      return response.data as Map<String, dynamic>;
-    } on DioException catch (e) {
-      throw Exception(e.response?.data?['detail'] ?? 'Password reset request failed.');
-    }
-  }
-
-  Future<Map<String, dynamic>> verifyResetToken(String token) async {
-    try {
-      final response = await _dio.post(
-        '/auth/verify-reset-token',
-        data: {'token': token},
-      );
-      return response.data as Map<String, dynamic>;
-    } on DioException catch (e) {
-      throw Exception(e.response?.data?['detail'] ?? 'Token verification failed.');
-    }
-  }
-
-  Future<Map<String, dynamic>> resetPassword(String token, String newPassword) async {
-    try {
-      final response = await _dio.post(
-        '/auth/reset-password',
-        data: {'token': token, 'new_password': newPassword},
-      );
-      return response.data as Map<String, dynamic>;
-    } on DioException catch (e) {
-      throw Exception(e.response?.data?['detail'] ?? 'Password reset failed.');
-    }
-  }
-
   // --- Announcements Endpoints ---
   Future<List<dynamic>> getAnnouncements({String? status, int? categoryId}) async =>
       await tryGetAnnouncements(status: status, categoryId: categoryId) ?? [];
